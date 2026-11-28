@@ -7,10 +7,11 @@ import ctypes as C
 import ctypes.util
 from enum import IntEnum
 import math
+import keyword
+from dataclasses import dataclass
 import os
 import platform
-import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Union
@@ -163,6 +164,38 @@ _i32 = C.c_int32
 _charp = C.c_char_p
 
 
+class _InputKind(IntEnum):
+    TEXT = 0
+    F64 = 1
+    BOOL = 2
+    I64 = 3
+    U64 = 4
+    MPFR = 5
+    RATIONAL = 6
+
+
+class _RivalRational(C.Structure):
+    _fields_ = [("numerator", C.c_int64), ("denominator", C.c_uint64)]
+
+
+class MPFRPointer:
+    """Borrow an initialized MPFR value, retaining its owner without freeing it.
+
+    The caller must keep the value valid for every apply call. The wrapper
+    cannot verify that the pointer addresses a valid, ABI-compatible MPFR value.
+    """
+
+    def __init__(self, pointer, *, owner):
+        if not isinstance(pointer, (C.c_void_p, C._Pointer)):
+            raise TypeError("pointer must be a ctypes pointer or c_void_p")
+        if not pointer:
+            raise ValueError("MPFR pointer must not be null")
+        if owner is None:
+            raise TypeError("owner must retain the initialized MPFR value")
+        self._pointer = pointer
+        self._owner = owner
+
+
 class _InputValue(C.Union):
     _fields_ = [("text", _charp), ("f64_value", C.c_double),
                 ("bool_value", C.c_bool), ("i64_value", C.c_int64),
@@ -178,6 +211,7 @@ class _Execution(C.Structure):
     _fields_ = [("instruction_idx", _i32), ("precision", _u32),
                 ("time_ms", C.c_double), ("iteration", _u32)]
 _version = _fn("rival_version", _u32, [])
+
 if _version() != ABI_VERSION:
     raise ABIError(f"Rival ABI mismatch: expected {ABI_VERSION}, got {_version()}")
 
@@ -199,8 +233,6 @@ _options_max_precision = _fn("rival_machine_options_set_max_precision", _i32, [_
 _options_profile_capacity = _fn("rival_machine_options_set_profile_capacity", _i32, [_voidp, _size])
 _machine_new = _fn("rival_machine_new", _i32, [_voidp, C.POINTER(_u32), C.POINTER(_u32), _size, _voidp, C.POINTER(_voidp)])
 _machine_free = _fn("rival_machine_free", None, [_voidp])
-# This is faster version of apply when working strictly with floats
-_apply_f64 = _fn("rival_machine_apply_f64_to_f64", _i32, [_voidp, C.POINTER(C.c_double), _size, _voidp, _u32, C.POINTER(C.c_double), _size])
 # Typed inputs preserve exact Python integers and rational strings.
 _apply_any = _fn("rival_machine_apply_any_to_mpfr", _i32, [_voidp, C.POINTER(_RivalInput), _size, _voidp, _u32, C.POINTER(_voidp), _size])
 _mpfr = C.CDLL(C.util.find_library("mpfr") or "libmpfr.so")
@@ -274,7 +306,7 @@ def _infer_type(node: ast.AST, variables: dict[str, Optional[str]], expected: st
         if node.id not in variables:
             raise ValueError(f"Variable {node.id!r} was not declared")
         if variables[node.id] is None:
-            variables[node.id] = variables[node.id]
+            variables[node.id] = expected
         else:
             require(variables[node.id], expected, f"input {node.id!r}")
         return variables[node.id]
@@ -308,8 +340,8 @@ def _infer_type(node: ast.AST, variables: dict[str, Optional[str]], expected: st
         if not isinstance(node.op, (ast.And, ast.Or)):
             raise ValueError("Unsupported boolean operator")
         require(expected, "bool", "boolean expression")
-        _infer_type(node.left, variables, "bool")
-        _infer_type(node.right, variables, "bool")
+        for value in node.values:
+            _infer_type(value, variables, "bool")
         return "bool"
     if isinstance(node, ast.IfExp):
         _infer_type(node.test, variables, "bool")
@@ -400,38 +432,52 @@ def _lower(node: ast.AST, builder: int, source: str) -> int:
     raise ValueError(f"Unsupported expression syntax: {ast.dump(node, include_attributes=False)}")
 
 
-def _rational(text: str) -> Fraction:
-    """Parse finite decimal/scientific notation or an integer fraction exactly."""
-    try:
-        if "/" in text:
-            parts = text.split("/")
-            if len(parts) != 2 or any(re.fullmatch(r"[+-]?[0-9]+", part.strip()) is None for part in parts):
-                raise ValueError("Expected an integer numerator and denominator")
-            # Decimal construction avoids Python's decimal-string digit limit.
-            return Fraction(*(int(Decimal(part.strip())) for part in parts))
-        value = Decimal(text)
-        if not value.is_finite():
-            raise ValueError("Rational inputs must be finite")
-        return Fraction(value)
-    except (InvalidOperation, ValueError, ZeroDivisionError) as exc:
-        raise ValueError(f"Invalid exact rational input: {text!r}") from exc
+_MIN_I64 = -(1 << 63)
+_MAX_I64 = (1 << 63) - 1
+_MAX_U64 = (1 << 64) - 1
 
 
-def _encode_input(value: object, expected: Optional[str], name: str) -> tuple[int, bytes]:
+def _validate_input(value: object, expected: Optional[str], name: str) -> None:
     if expected == "bool" and not isinstance(value, bool):
         raise TypeError(f"Input {name!r} must be bool")
+    if expected == "real" and isinstance(value, bool):
+        raise TypeError(f"Input {name!r} must be a real input, not bool")
+    if not isinstance(value, (bool, int, float, Fraction, str, MPFRPointer)):
+        raise TypeError(f"Input {name!r} must be int, float, bool, Fraction, str, or MPFRPointer")
+
+
+def _encode_input(value: object) -> tuple[_RivalInput, object]:
+    """Return the ABI value and storage to retain through the native call."""
+    def tagged(kind, **fields):
+        return _RivalInput(kind, _InputValue(**fields)), None
+
+    def text_input(text):
+        if "\0" in text:
+            raise ValueError("Input string contains an embedded NUL character")
+        owner = text.encode("utf-8")
+        return _RivalInput(_InputKind.TEXT, _InputValue(text=owner)), owner
+
     if isinstance(value, bool):
-        if expected == "real":
-            raise TypeError(f"Input {name!r} must be int, float, or an exact rational string")
-        return 2, b"1" if value else b"0"
+        return tagged(_InputKind.BOOL, bool_value=value)
+    if isinstance(value, MPFRPointer):
+        return _RivalInput(_InputKind.MPFR, _InputValue(mpfr_value=C.cast(value._pointer, _voidp))), value
     if isinstance(value, int):
-        return 0, str(Decimal(value)).encode("ascii")
-    if isinstance(value, float):
-        return 1, repr(value).encode("ascii")
+        if _MIN_I64 <= value <= _MAX_I64:
+            return tagged(_InputKind.I64, i64_value=value)
+        if 0 <= value <= _MAX_U64:
+            return tagged(_InputKind.U64, u64_value=value)
+        return text_input(str(Decimal(value)))
+    if isinstance(value, Fraction):
+        numerator, denominator = value.numerator, value.denominator
+        if _MIN_I64 <= numerator <= _MAX_I64 and 1 <= denominator <= _MAX_U64:
+            owner = _RivalRational(numerator, denominator)
+            return _RivalInput(_InputKind.RATIONAL, _InputValue(rational_value=C.cast(C.pointer(owner), _voidp))), owner
+        return text_input(f"{Decimal(numerator)}/{Decimal(denominator)}")
     if isinstance(value, str):
-        rational = _rational(value)
-        return 0, f"{Decimal(rational.numerator)}/{Decimal(rational.denominator)}".encode("ascii")
-    raise TypeError(f"Input {name!r} must be int, float, bool, or an exact rational string")
+        return text_input(value)
+    if isinstance(value, float):
+        return tagged(_InputKind.F64, f64_value=value)
+    raise TypeError(f"Unsupported input type: {type(value).__name__}")
 
 
 class Machine:
@@ -458,7 +504,7 @@ class Machine:
         self.close()
 
     def apply(self, *point: object):
-        # Require all outputs to be evaluated no matter errors we get
+        # Require every output to be valid and correctly rounded.
         policy = OutputPolicy.REQUIRE_ALL
 
         if not self._handle:
@@ -466,36 +512,18 @@ class Machine:
         if len(point) != len(self.variables):
             raise ValueError(f"Expected {len(self.variables)} input value(s) in variable order {self.variables}")
 
-        # Fast float-pass
-        if all(type(value) is float for value in point):
-            args = (C.c_double * len(point))(*point)
-            out = (C.c_double * self.output_count)()
-            _check(_apply_f64(self._handle, args, len(args), None, int(policy), out, len(out)))
-            values = tuple(bool(value) if disc == "bool" else value for value, disc in zip(out, self.discs))
-        
-        # Slower pass for exactly representing rationals/integers in Rust
-        else:
-            encoded = [
-                _encode_input(value, self.input_types[name], name)
-                for name, value in zip(self.variables, point)
-            ]
-            owners = [value for kind, value in encoded if kind == 0 or kind == 2]
-            inputs = []
-            for kind, value in encoded:
-                if kind == 0:
-                    union = _InputValue(text=value)
-                elif kind == 1:
-                    union = _InputValue(f64_value=float(value))
-                else:
-                    union = _InputValue(bool_value=value == b"1")
-                inputs.append(_RivalInput(kind, union))
-            args = (_RivalInput * len(inputs))(*inputs)
-            out = (_voidp * self.output_count)()
-            _check(_apply_any(self._handle, args, len(args), None, int(policy), out, len(out)))
-            values = tuple(
-                (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_get_d(ptr, 0)
-                for ptr, typ in zip(out, self.discs)
-            )
+        for name, value in zip(self.variables, point):
+            _validate_input(value, self.input_types[name], name)
+
+        encoded = [_encode_input(value) for value in point]
+        # Keep encoded alive: it owns text, rational storage, and MPFR owners.
+        args = (_RivalInput * len(encoded))(*(item for item, owner in encoded))
+        out = (_voidp * self.output_count)()
+        _check(_apply_any(self._handle, args, len(args), None, int(policy), out, len(out)))
+        values = tuple(
+            (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_get_d(ptr, 0)
+            for ptr, typ in zip(out, self.discs)
+        )
         return values[0] if self.output_count == 1 else values
 
     @property
@@ -533,33 +561,68 @@ class Machine:
     
 
 
-def compile(expressions: list[str], variables: list[str], *, discs: list[str], max_precision: int = 10000, profile_capacity: int = 10000) -> Machine:
-    """Compile expression and variable lists with required output discretizations."""
-    if not isinstance(expressions, list) or not isinstance(variables, list) or not isinstance(discs, list):
-        raise TypeError("expressions, variables, and discs must be lists")
-    if any(not isinstance(expr, str) for expr in expressions):
-        raise TypeError("every expression must be a string")
-    variables = tuple(variables)
-    if not expressions or len(set(variables)) != len(variables):
+@dataclass(frozen=True, init=False)
+class Var:
+    """A named input with logical type 'real' or 'bool'."""
+
+    name: str
+    type: str
+
+    def __init__(self, name: str, *, type: str):
+        if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError("Variable names must be Python identifiers, excluding keywords")
+        if name in {"PI", "E", "INF", "NAN"}:
+            raise ValueError(f"Variable name {name!r} is reserved for a constant")
+        if type not in ("real", "bool"):
+            raise ValueError("Variable type must be 'real' or 'bool'")
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "type", type)
+
+
+@dataclass(frozen=True, init=False)
+class Expr:
+    """An expression and output format; only nearest rounding is supported."""
+
+    expr: str
+    format: str
+    rounding: Optional[str]
+
+    def __init__(self, expr: str, *, format: str, rounding: Optional[str] = None):
+        if not isinstance(expr, str):
+            raise TypeError("Expression must be a string")
+        if format not in ("float64", "bool"):
+            raise ValueError("Output format must be 'float64' or 'bool'")
+        if format == "bool":
+            if rounding is not None:
+                raise ValueError("Boolean outputs do not support rounding")
+        elif rounding is None:
+            rounding = "nearest"
+        elif rounding != "nearest":
+            raise ValueError("Only 'nearest' rounding is currently supported")
+        object.__setattr__(self, "expr", expr)
+        object.__setattr__(self, "format", format)
+        object.__setattr__(self, "rounding", rounding)
+
+
+def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, profile_capacity: int = 10000) -> Machine:
+    """Compile typed inputs and output specifications, in their supplied order."""
+    if not isinstance(vars, list) or not isinstance(exprs, list):
+        raise TypeError("vars and exprs must be lists")
+    if any(not isinstance(var, Var) for var in vars):
+        raise TypeError("Every variable must be a Var")
+    if any(not isinstance(expr, Expr) for expr in exprs):
+        raise TypeError("Every expression must be an Expr")
+    variables = tuple(var.name for var in vars)
+    if not exprs or len(set(variables)) != len(variables):
         raise ValueError("Provide at least one expression and unique variable names")
-    if any(not isinstance(v, str) or not v.isidentifier() for v in variables):
-        raise ValueError("Variable names must be Python identifiers")
+    expressions = [expr.expr for expr in exprs]
+    discs = [expr.format for expr in exprs]
     parsed = [ast.parse(expr, mode="eval").body for expr in expressions]
+    disc_types = {"bool": DiscType.BOOL, "float64": DiscType.F64}
+    itypes = {var.name: var.type for var in vars}
+    for tree, disc in zip(parsed, discs):
+        _infer_type(tree, itypes, "bool" if disc == "bool" else "real")
 
-    if len(discs) != len(parsed):
-        raise ValueError("Provide one output type per expression")
-
-    disc_types = {"bool": DiscType.BOOL, "float": DiscType.F64}
-    for disc in discs:
-        if disc not in disc_types:
-            raise ValueError(f"Discs must be 'float' or 'bool', got {disc!r}")
-
-    # Little typecheck and inferring input types
-    otypes = ["bool" if disc == "bool" else "real" for disc in discs]
-    itypes = {name: None for name in variables}
-    for tree, otype in zip(parsed, otypes):
-        _infer_type(tree, itypes, otype)
-        
     names = (_charp * len(variables))(*(v.encode() for v in variables))
     builder = _voidp()
     _check(_builder_new(names, len(names), C.byref(builder)))

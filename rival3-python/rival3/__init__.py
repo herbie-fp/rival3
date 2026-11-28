@@ -2,15 +2,18 @@
 
 from ._rival3 import (
     ABIError,
+    Expr,
+    Var,
     InvalidInputError,
     MisuseError,
     RivalError,
     UnsamplableError,
     Machine,
+    MPFRPointer,
     compile,
 )
 
 __all__ = [
     "ABIError", "InvalidInputError", "Machine", "MisuseError", "RivalError",
-    "UnsamplableError", "compile",
+    "UnsamplableError", "MPFRPointer", "Expr", "Var", "compile",
 ]
