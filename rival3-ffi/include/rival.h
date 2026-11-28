@@ -45,6 +45,11 @@ enum RivalDiscType
     RIVAL_DISC_TYPE_BOOL = 0,
     RIVAL_DISC_TYPE_F32 = 1,
     RIVAL_DISC_TYPE_F64 = 2,
+    /**
+     * Signed 64-bit integer, rounded to nearest with ties to even.
+     * A rounded value outside [-2^63, 2^63 - 1] is an invalid output.
+     */
+    RIVAL_DISC_TYPE_I64 = 3,
 };
 #ifndef __cplusplus
 typedef uint32_t RivalDiscType;
@@ -296,6 +301,10 @@ size_t rival_machine_expr_count(const RivalMachine *machine);
 
 /**
  * Apply MPFR point inputs. Adaptive evaluation stops when refinement cannot progress.
+ * Outputs are borrowed working-precision endpoints, not converted target values.
+ * Convert them to the chosen format with nearest, ties-to-even rounding.
+ * I64 overflow is invalid under the selected output policy; partial invalid
+ * outputs are NaN. Pointers remain valid until the next apply call or free.
  */
 RivalError rival_machine_apply_mpfr_to_mpfr(RivalMachine *machine,
                                             const mpfr_srcptr *args,
@@ -307,7 +316,8 @@ RivalError rival_machine_apply_mpfr_to_mpfr(RivalMachine *machine,
 
 /**
  * Apply typed point values. Text inputs are parsed by Rust at each
- * instruction's working precision.
+ * instruction's working precision. Output endpoints and I64 overflow follow
+ * the same contract as `rival_machine_apply_mpfr_to_mpfr`.
  */
 RivalError rival_machine_apply_any_to_mpfr(RivalMachine *machine,
                                            const RivalInput *args,
@@ -330,7 +340,9 @@ RivalError rival_machine_apply_f64_to_mpfr(RivalMachine *machine,
                                            size_t n_out);
 
 /**
- * Apply binary64 point inputs.
+ * Apply binary64 point inputs, converting results to the selected discretization
+ * and then to binary64. I64 results beyond 53 significant bits may lose precision
+ * in this transport; use an MPFR-returning entrypoint for exact I64 extraction.
  */
 RivalError rival_machine_apply_f64_to_f64(RivalMachine *machine,
                                           const double *args,
