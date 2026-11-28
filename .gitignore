@@ -1,4 +1,6 @@
 target/
+__pycache__/
+*.py[cod]
 dump-rival/
 .DS_Store
 *.zo
