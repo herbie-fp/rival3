@@ -3,7 +3,7 @@
 use super::{
     builder::{Expression, ExpressionBuilder},
     execute,
-    instructions::Instruction,
+    instructions::{Instruction, InstructionData},
     profile::{Execution, Profiler},
 };
 use crate::interval::Ival;
@@ -71,9 +71,9 @@ pub struct Machine<D: Discretization> {
 
     // Configuration parameters.
     pub(crate) strategy: Strategy,
+    pub(crate) early_exit: bool,
     pub(crate) max_precision: u32,
     pub(crate) min_precision: u32,
-    pub(crate) lower_bound_early_stopping: bool,
     pub(crate) slack_unit: i64,
     pub(crate) bumps_activated: bool,
 }
@@ -117,6 +117,7 @@ pub(crate) struct PathOutcome {
 pub struct MachineBuilder<D: Discretization> {
     disc: D,
     strategy: Strategy,
+    early_exit: bool,
     min_precision: u32,
     max_precision: u32,
     slack_unit: i64,
@@ -131,6 +132,7 @@ impl<D: Discretization> MachineBuilder<D> {
     ///
     /// Defaults:
     /// - `strategy`: [`Strategy::Adaptive`]
+    /// - `early_exit`: disabled
     /// - `min_precision`: 20 bits
     /// - `max_precision`: 10,000 bits
     /// - `slack_unit`: 512
@@ -139,6 +141,7 @@ impl<D: Discretization> MachineBuilder<D> {
         Self {
             disc,
             strategy: Strategy::Adaptive,
+            early_exit: false,
             min_precision: 20,
             max_precision: 10_000,
             slack_unit: 512,
@@ -152,6 +155,14 @@ impl<D: Discretization> MachineBuilder<D> {
     /// Set the precision strategy.
     pub fn strategy(mut self, v: Strategy) -> Self {
         self.strategy = v;
+        self
+    }
+
+    /// Opt into stopping adaptive evaluation when a tuned upper-bound precision
+    /// reaches the maximum, before executing that plan. Disabled by default.
+    /// This can reject inputs that would succeed at the cap. Baseline ignores it.
+    pub fn early_exit(mut self, enabled: bool) -> Self {
+        self.early_exit = enabled;
         self
     }
 
@@ -206,9 +217,8 @@ impl<D: Discretization> MachineBuilder<D> {
     /// on a specific point.
     pub fn build(self, expressions: &ExpressionBuilder, outputs: &[Expression]) -> Machine<D> {
         let program = expressions.finish(outputs);
-        let var_count = program.arguments.len();
         let instruction_count = program.instructions.len();
-        let register_count = var_count + instruction_count;
+        let register_count = instruction_count;
 
         let mut registers = vec![Ival::zero(self.max_precision); register_count];
         let instructions = program.instructions;
@@ -217,7 +227,6 @@ impl<D: Discretization> MachineBuilder<D> {
         let initial_precisions = match self.strategy {
             Strategy::Adaptive => make_initial_precisions(
                 &instructions,
-                var_count,
                 &program.outputs,
                 &self.disc,
                 self.base_tuning_precision,
@@ -228,7 +237,6 @@ impl<D: Discretization> MachineBuilder<D> {
 
         let initial_repeats = make_initial_repeats(
             &instructions,
-            var_count,
             &mut registers,
             &initial_precisions,
             &mut best_known_precisions,
@@ -255,9 +263,9 @@ impl<D: Discretization> MachineBuilder<D> {
             iteration: 0,
             bumps: 0,
             strategy: self.strategy,
+            early_exit: self.early_exit,
             max_precision: self.max_precision,
             min_precision: self.min_precision,
-            lower_bound_early_stopping: false,
             slack_unit: self.slack_unit,
             bumps_activated: false,
             profiler: Profiler::with_capacity(self.profile_capacity),
@@ -267,23 +275,6 @@ impl<D: Discretization> MachineBuilder<D> {
 }
 
 impl<D: Discretization> Machine<D> {
-    /// Return the instruction index that writes to the given register when applicable.
-    #[inline]
-    pub(crate) fn register_to_instruction(&self, register: usize) -> Option<usize> {
-        let var_count = self.arguments.len();
-        if register >= var_count {
-            Some(register - var_count)
-        } else {
-            None
-        }
-    }
-
-    /// Return the register index corresponding to an instruction index.
-    #[inline]
-    pub(crate) fn instruction_register(&self, index: usize) -> usize {
-        self.arguments.len() + index
-    }
-
     /// Return the total number of instructions in the compiled machine.
     #[inline]
     pub fn instruction_count(&self) -> usize {
@@ -312,12 +303,6 @@ impl<D: Discretization> Machine<D> {
     #[inline]
     pub fn max_precision(&self) -> u32 {
         self.max_precision
-    }
-
-    /// Return the precision used for input arguments.
-    #[inline]
-    pub fn argument_precision(&self) -> u32 {
-        self.disc.target().max(self.min_precision)
     }
 
     /// Return the discretization that outputs are rounded to.
@@ -417,7 +402,6 @@ impl PathOutcome {
 /// Determine initial precision targets for each instruction.
 fn make_initial_precisions<D: Discretization>(
     instructions: &[Instruction],
-    var_count: usize,
     roots: &[usize],
     disc: &D,
     base_tuning_precision: u32,
@@ -427,8 +411,8 @@ fn make_initial_precisions<D: Discretization>(
 
     // Initialize output nodes to target + base precision.
     for &root in roots.iter() {
-        if root >= var_count {
-            precisions[root - var_count] = disc.target() + base_tuning_precision;
+        if root < instructions.len() {
+            precisions[root] = disc.target() + base_tuning_precision;
         }
     }
 
@@ -436,10 +420,7 @@ fn make_initial_precisions<D: Discretization>(
     for idx in (0..instructions.len()).rev() {
         let current_prec = precisions[idx];
         instructions[idx].for_each_input(|reg| {
-            if reg >= var_count {
-                let input_idx = reg - var_count;
-                precisions[input_idx] = precisions[input_idx].max(current_prec + ampl_tuning_bits);
-            }
+            precisions[reg] = precisions[reg].max(current_prec + ampl_tuning_bits);
         });
     }
 
@@ -449,7 +430,6 @@ fn make_initial_precisions<D: Discretization>(
 /// Evaluate and mark constant-only nodes that can skip future execution.
 fn make_initial_repeats(
     instructions: &[Instruction],
-    var_count: usize,
     registers: &mut [Ival],
     initial_precisions: &[u32],
     best_known_precisions: &mut [u32],
@@ -457,10 +437,9 @@ fn make_initial_repeats(
     let mut initial_repeats = vec![true; instructions.len()];
 
     for (idx, (instr, &prec)) in instructions.iter().zip(initial_precisions).enumerate() {
-        let mut depends = false;
+        let mut depends = matches!(&instr.data, InstructionData::WithVal { .. });
         instr.data.for_each_input(|reg| {
-            let child = reg as isize - var_count as isize;
-            if child < 0 || !initial_repeats[child as usize] {
+            if !initial_repeats[reg] {
                 depends = true;
             }
         });
@@ -468,10 +447,10 @@ fn make_initial_repeats(
         if depends {
             initial_repeats[idx] = false;
         } else {
-            execute::evaluate_instruction(instr, registers, prec);
+            execute::evaluate_instruction(instr, registers, prec, &[])
+                .expect("constant instructions do not parse runtime inputs");
             best_known_precisions[idx] = prec;
         }
     }
-
     initial_repeats
 }

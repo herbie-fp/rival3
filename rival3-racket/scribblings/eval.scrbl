@@ -72,10 +72,13 @@ preconditions, tests, @code{try}/@code{catch} blocks, and others.
 @section{Intervals}
 
 @defstruct*[ival
-  ([lo (or/c bigfloat? boolean?)]
-   [hi (or/c bigfloat? boolean?)])]{
+  ([lo any/c]
+   [hi any/c])]{
 An interval with endpoints @racket[lo] and @racket[hi].
-For real-valued intervals, both endpoints are @racket[bigfloat?] values.
+The general analysis API accepts the same endpoint values as @racket[rival-apply]:
+strings, exact or inexact real numbers, booleans, and @racket[bigfloat?]
+values. The @racket[rival-analyze/mpfr] and @racket[rival-analyze/f64]
+variants require bigfloat and flonum endpoints, respectively.
 For boolean intervals returned by @racket[rival-analyze], a true
 @racket[lo] means definite failure; otherwise, a true @racket[hi]
 means possible failure.
@@ -125,7 +128,8 @@ real expression using @racket[rival-compile].
   (rival-compile
     [exprs (listof rival-expr?)]
     [vars (listof symbol?)]
-    [discretizations (listof discretization)])
+    [discretizations (listof discretization)]
+    [#:early-exit? early-exit? boolean? #f])
   rival-machine?]{
 @racket[exprs] is a list of real-number expressions, using the grammar described above.
 @racket[vars] is a list of the free variables of these expressions.
@@ -135,6 +139,12 @@ An empty @racket[vars] list can be provided if the expressions have no free vari
 Returns a @racket[rival-machine?], an opaque type that can be passed to
   @racket[rival-apply] to evaluate the compiled real expression
   on a specific point.
+The optional @racket[#:early-exit?] flag is fixed at compilation and defaults
+to @racket[#f]. When enabled, adaptive evaluation raises
+@racket[exn:rival:unsamplable] as soon as a tuned upper-bound precision reaches
+@racket[*rival-max-precision*], before executing that plan. This can reject
+inputs that would otherwise succeed at the cap. This keyword is available
+only on @racket[rival-compile].
 }
 
 Internally, @racket[rival-compile] translates the @racket[exprs]
@@ -159,18 +169,25 @@ can be evaluated at specific input points using @racket[rival-apply].
 @defproc[
   (rival-apply
     [machine rival-machine?]
-    [point (vectorof (or/c bigfloat? boolean?))]
+    [point (vectorof (or/c real? string? bigfloat? boolean?))]
     [hints (or/c rival-hints? #f) #f]
     [#:partial? partial? any/c #f])
   (vectorof (or/c T 'invalid))]{
 Evaluates the compiled real expression on an input point represented
-as a vector of bigfloats and booleans. @racket[point] must be the same length as
+as a vector of typed Rival values. @racket[point] must be the same length as
 the list @racket[vars] passed to @racket[rival-compile]. The output
 is a vector of output values of the same length as the @racket[exprs]
 passed to @racket[rival-compile]. Moreover, the output values are
 the same types @racket[T] as used in the corresponding @racket[discretization].
 The optional @racket[hints] argument, if provided, can be obtained
 from @racket[rival-analyze-with-hints] and may improve performance.
+
+Native results are transferred as MPFR values at their full working precision.
+Racket makes independent bigfloat copies and calls each discretization's
+@racket[convert] procedure to obtain the final output. The supplied bigfloat is
+an interval endpoint whose rounding to the compiled output type has converged;
+it is not guaranteed to round correctly to an arbitrary different type.
+Conversion procedures must agree with the discretization's @racket[type].
 
 If the @racket[point] is an invalid input to at least one of the
 @racket[exprs] passed to @racket[rival-compile], @racket[rival-apply]
@@ -184,6 +201,23 @@ output positions contain @racket['invalid], and
 @racket[exn:rival:invalid] is raised only when every output is invalid.
 Pass @racket[#:partial? #t] to @racket[rival-analyze-with-hints] too
 when analysis must use this policy.
+}
+
+@defproc[
+  (rival-apply/mpfr
+    [machine rival-machine?]
+    [point (vectorof bigfloat?)]
+    [hints (or/c rival-hints? #f) #f]
+    [#:partial? partial? any/c #f])
+  (vectorof (or/c bigfloat? 'invalid))]{
+Like @racket[rival-apply], but accepts only bigfloat inputs and uses the native
+MPFR input API. Each valid output is an unconverted bigfloat endpoint at its
+full working precision; invalid outputs are @racket['invalid] when
+@racket[#:partial? #t] permits them. The discretization's @racket[convert]
+procedure is not called. Returned bigfloats are independent copies and remain
+valid across later calls to the machine. Convergence still uses the compiled
+discretization; the bigfloat is not necessarily correctly rounded to an
+arbitrary different output type.
 }
 
 @defproc[
@@ -226,20 +260,15 @@ fairly-sophisticated process that can execute different operations in
 different precisions to maximize performance. Caching avoids
 re-executing instructions whose precision needs haven't changed.
 
-@deftogether[(
-  @defparam[*rival-max-precision* precision natural? #:value 10000]
-  @defparam[*rival-max-iterations* iterations natural? #:value 5]
-)]
+@defparam[*rival-max-precision* precision natural? #:value 10000]
 
-Sets the maximum precision used by Rival internally and the maximum
-iterations performed by Rival before raising the
-@racket[exn:rival:unsamplable] error. Note that Rival will stop at
-whichever of @racket[*rival-max-precision*] or
-@racket[*rival-max-iterations*] is hit first. For example, Rival may
-execute the maximum number of iterations before reaching the maximum
-precision, or choose to use a precision over the maximum before
-reaching the maximum number of iterations. The default values are
-likely sufficient for most use cases.
+@racket[*rival-max-precision*] caps the working precision used during
+refinement. Adaptive evaluation has no iteration limit: if precision tuning
+stalls, Rival retries with logspan enabled and raises
+@racket[exn:rival:unsamplable] if no further precision increase is possible.
+Baseline evaluation stops when doubling its precision would exceed the cap.
+With @racket[#:early-exit? #t], adaptive evaluation instead stops when a tuned
+precision reaches the cap.
 
 @defproc[
   (rival-analyze
@@ -250,6 +279,26 @@ likely sufficient for most use cases.
 Returns a boolean @racket[ival?] describing all-outputs-required failure over
 the supplied @racket[input-ranges], using the endpoint interpretation
 described above.
+}
+
+@defproc[
+  (rival-analyze/mpfr
+    [machine rival-machine?]
+    [input-ranges (vectorof ival?)]
+    [#:partial? partial? any/c #f])
+  ival?]{
+Like @racket[rival-analyze], but accepts only @racket[bigfloat?]
+endpoints and passes them directly to Rival's MPFR API.
+}
+
+@defproc[
+  (rival-analyze/f64
+    [machine rival-machine?]
+    [input-ranges (vectorof ival?)]
+    [#:partial? partial? any/c #f])
+  ival?]{
+Like @racket[rival-analyze], but accepts only @racket[flonum?]
+endpoints and uses Rival's f64 API.
 }
 
 @defproc[
@@ -265,6 +314,26 @@ result (a boolean @racket[ival?]), an opaque @racket[rival-hints?]
 value (or @racket[#f]) that can be passed to subsequent calls to
 @racket[rival-analyze-with-hints] or @racket[rival-apply], and a
 boolean indicating whether the analysis converged.
+}
+
+@defproc[
+  (rival-analyze-with-hints/mpfr
+    [machine rival-machine?]
+    [input-ranges (vectorof ival?)]
+    [hints (or/c rival-hints? #f) #f]
+    [#:partial? partial? any/c #f])
+  (list/c ival? (or/c rival-hints? #f) boolean?)]{
+The MPFR-endpoint counterpart of @racket[rival-analyze-with-hints].
+}
+
+@defproc[
+  (rival-analyze-with-hints/f64
+    [machine rival-machine?]
+    [input-ranges (vectorof ival?)]
+    [hints (or/c rival-hints? #f) #f]
+    [#:partial? partial? any/c #f])
+  (list/c ival? (or/c rival-hints? #f) boolean?)]{
+The f64-endpoint counterpart of @racket[rival-analyze-with-hints].
 }
 
 @defproc[(rival-hints? [v any/c]) boolean?]{

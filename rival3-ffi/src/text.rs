@@ -3,16 +3,10 @@
 use crate::discretization::{RivalDiscType, truncated_integer};
 use crate::machine::{RivalHints, RivalMachine, machine_hints, output_policy};
 use crate::{OutputPolicyCode, RivalError, c_slice, c_slice_mut, status};
-use rival::{Discretization, Ival};
-use rug::{Float, Integer, Rational, float::Round};
-use std::cmp::Ordering;
+use rival::{Discretization, Input};
+use rug::{Integer, Rational};
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
-
-enum Input {
-    Exact(Ival),
-    Rational(Rational),
-}
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,32 +29,21 @@ fn integer(text: &str) -> Result<Integer, RivalError> {
         .map_err(|_| RivalError::Misuse)
 }
 
-fn point(value: Float) -> Ival {
-    let mut interval = Ival::from_lo_hi(value.clone(), value);
-    interval.set_immovable(true, true);
-    interval
-}
-
-impl Input {
-    fn parse(kind: u32, text: &str) -> Result<Self, RivalError> {
-        Ok(match kind {
+fn parse_input(kind: u32, text: &str) -> Result<Input, RivalError> {
+    Ok(match kind {
             x if x == RivalInputKind::Integer as u32 => {
                 let value = text;
                 let value = integer(value)?;
-                Self::Exact(point(Float::with_val(
-                    value.significant_bits().max(2),
-                    value,
-                )))
+                Input::Integer(value)
             }
             // Parse as f64 before MPFR so Python floats keep their binary value
             // and signed zero. Nonfinite floats become invalid point inputs.
-            x if x == RivalInputKind::Float as u32 => Self::Exact(point(Float::with_val(
-                53,
+            x if x == RivalInputKind::Float as u32 => Input::F64(
                 text.parse::<f64>().map_err(|_| RivalError::Misuse)?,
-            ))),
+            ),
             x if x == RivalInputKind::Boolean as u32 => match text {
-                "0" => Self::Exact(Ival::bool_interval(false, false)),
-                "1" => Self::Exact(Ival::bool_interval(true, true)),
+                "0" => Input::Bool(false),
+                "1" => Input::Bool(true),
                 _ => return Err(RivalError::Misuse),
             },
             x if x == RivalInputKind::Rational as u32 => {
@@ -69,29 +52,15 @@ impl Input {
                 if den == 0 {
                     return Err(RivalError::Misuse);
                 }
-                Self::Rational(Rational::from((num, den)))
+                Input::Rational(Rational::from((num, den)))
             }
             _ => return Err(RivalError::Misuse),
-        })
-    }
-
-    fn enclose(&self, precision: u32) -> Ival {
-        match self {
-            Self::Exact(value) => value.clone(),
-            Self::Rational(value) => {
-                let (lo, lo_round) = Float::with_val_round(precision, value, Round::Down);
-                let (hi, hi_round) = Float::with_val_round(precision, value, Round::Up);
-                let mut interval = Ival::from_lo_hi(lo, hi);
-                interval.set_immovable(lo_round == Ordering::Equal, hi_round == Ordering::Equal);
-                interval
-            }
-        }
-    }
+    })
 }
 
 /// Evaluate text inputs with separate kind tags. Values are decimal integers,
 /// f64 representations, `0`/`1` booleans, or rational numerator/denominator.
-/// Rational bounds are refined at increasing precision when necessary.
+/// Inputs are retained exactly and rounded at the precision requested by the evaluator.
 /// Every declared argument must have a non-null, NUL-terminated input string.
 ///
 /// On success, each output is newly allocated decimal text, or NULL for an
@@ -105,7 +74,6 @@ pub unsafe extern "C" fn rival_machine_apply_text(
     args: *const RivalTextInput,
     n_args: usize,
     hints: *const RivalHints,
-    max_iterations: u32,
     policy: OutputPolicyCode,
     out: *mut *mut c_char,
     n_out: usize,
@@ -128,33 +96,10 @@ pub unsafe extern "C" fn rival_machine_apply_text(
                 let text = unsafe { CStr::from_ptr(arg.value) }
                     .to_str()
                     .map_err(|_| RivalError::Misuse)?;
-                Input::parse(arg.kind, text)
+                parse_input(arg.kind, text)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for (arg, input) in machine.arg_buf.iter_mut().zip(&inputs) {
-            *arg = input.enclose(machine.machine.argument_precision());
-        }
-        let refine = machine
-            .arg_buf
-            .iter()
-            .any(|arg| !arg.lo_immovable() || !arg.hi_immovable());
-        let outputs = if refine {
-            machine.machine.apply_refining(
-                &machine.arg_buf,
-                hints,
-                max_iterations as usize,
-                policy,
-                |precision, args| {
-                    for (arg, input) in args.iter_mut().zip(&inputs) {
-                        *arg = input.enclose(precision);
-                    }
-                },
-            )?
-        } else {
-            machine
-                .machine
-                .apply(&machine.arg_buf, hints, max_iterations as usize, policy)?
-        };
+        let outputs = machine.machine.apply(&inputs, hints, policy)?;
         let disc = machine.machine.discretization();
         // Allocate all strings before publishing any pointers, including when
         // an integer conversion cannot produce a finite result.

@@ -14,7 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Union
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 INVALID_EXPR = 0xFFFFFFFF
 
 
@@ -193,9 +193,9 @@ _options_profile_capacity = _fn("rival_machine_options_set_profile_capacity", _i
 _machine_new = _fn("rival_machine_new", _i32, [_voidp, C.POINTER(_u32), C.POINTER(_u32), _size, _voidp, C.POINTER(_voidp)])
 _machine_free = _fn("rival_machine_free", None, [_voidp])
 # This is faster version of apply when working strictly with floats
-_apply_f64 = _fn("rival_machine_apply_f64", _i32, [_voidp, C.POINTER(C.c_double), _size, _voidp, _u32, _u32, C.POINTER(C.c_double), _size])
+_apply_f64 = _fn("rival_machine_apply_f64_to_f64", _i32, [_voidp, C.POINTER(C.c_double), _size, _voidp, _u32, C.POINTER(C.c_double), _size])
 # This is a slower version of apply when passing inputs as strings
-_apply_text = _fn("rival_machine_apply_text", _i32, [_voidp, C.POINTER(_TextInput), _size, _voidp, _u32, _u32, C.POINTER(_voidp), _size])
+_apply_text = _fn("rival_machine_apply_text", _i32, [_voidp, C.POINTER(_TextInput), _size, _voidp, _u32, C.POINTER(_voidp), _size])
 _string_free = _fn("rival_string_free", None, [_voidp])
 _set_profiling = _fn("rival_machine_set_profiling", _i32, [_voidp, C.c_bool])
 _get_profiling = _fn("rival_machine_get_profiling", C.c_bool, [_voidp])
@@ -330,16 +330,13 @@ def _lower(node: ast.AST, builder: int, source: str) -> int:
     # boolean literal
     if isinstance(node, ast.Constant) and isinstance(node.value, bool):
         return _expr_f64(builder, 1.0 if node.value else 0.0)
-    # int/float literal
+    # This avoids Python roundings!
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
         literal = ast.get_source_segment(source, node)
         if literal is None:
             raise ValueError("Could not recover numeric literal from expression")
         literal = literal.replace("_", "")
-        if isinstance(node.value, int):
-            exact = Fraction(node.value, 1)
-        else:
-            exact = Fraction(literal)
+        exact = Fraction(Decimal(literal))
         return _expr_bigrational(builder, str(exact.numerator).encode(), str(exact.denominator).encode())
     if isinstance(node, ast.Name):
         constants = {"PI": _expr_pi, "E": _expr_e, "INF": _expr_inf}
@@ -459,7 +456,6 @@ class Machine:
         self.close()
 
     def apply(self, *point: object):
-        max_iterations = 5
         # Require all outputs to be evaluated no matter errors we get
         policy = OutputPolicy.REQUIRE_ALL
 
@@ -472,7 +468,7 @@ class Machine:
         if all(type(value) is float for value in point) and all(disc != "int" for disc in self.discs):
             args = (C.c_double * len(point))(*point)
             out = (C.c_double * self.output_count)()
-            _check(_apply_f64(self._handle, args, len(args), None, max_iterations, int(policy), out, len(out)))
+            _check(_apply_f64(self._handle, args, len(args), None, int(policy), out, len(out)))
             values = tuple(bool(value) if disc == "bool" else value for value, disc in zip(out, self.discs))
         
         # Slower pass for exactly representing rationals/integers in Rust
@@ -484,7 +480,7 @@ class Machine:
             args = (_TextInput * len(encoded))(*(_TextInput(kind, value) for kind, value in encoded))
             out = (_voidp * self.output_count)()
             try:
-                _check(_apply_text(self._handle, args, len(args), None, max_iterations, int(policy), out, len(out)))
+                _check(_apply_text(self._handle, args, len(args), None, int(policy), out, len(out)))
                 values = tuple(
                     _decode_output(C.string_at(ptr).decode("ascii"), typ) if ptr else None
                     for ptr, typ in zip(out, self.discs)
