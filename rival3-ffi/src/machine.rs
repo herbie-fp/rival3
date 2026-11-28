@@ -142,14 +142,14 @@ pub enum RivalAnalysis {
     Invalid = 2,
 }
 
-pub(crate) fn output_policy(code: OutputPolicyCode) -> Result<OutputPolicy, RivalError> {
+fn output_policy(code: OutputPolicyCode) -> Result<OutputPolicy, RivalError> {
     Ok(match RivalOutputPolicy::try_from(code)? {
         RivalOutputPolicy::RequireAll => OutputPolicy::RequireAll,
         RivalOutputPolicy::AllowPartial => OutputPolicy::AllowPartial,
     })
 }
 
-pub(crate) unsafe fn machine_hints<'a>(
+unsafe fn machine_hints<'a>(
     machine: &RivalMachine,
     hints: *const RivalHints,
 ) -> Result<Option<&'a [Hint]>, RivalError> {

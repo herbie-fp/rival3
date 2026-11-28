@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import ctypes as C
+import ctypes.util
 from enum import IntEnum
 import math
 import os
@@ -90,7 +91,6 @@ class DiscType(IntEnum):
     BOOL = 0
     F32 = 1
     F64 = 2
-    INT = 3
 
 
 class OutputPolicy(IntEnum):
@@ -163,8 +163,15 @@ _i32 = C.c_int32
 _charp = C.c_char_p
 
 
-class _TextInput(C.Structure):
-    _fields_ = [("kind", _u32), ("value", _charp)]
+class _InputValue(C.Union):
+    _fields_ = [("text", _charp), ("f64_value", C.c_double),
+                ("bool_value", C.c_bool), ("i64_value", C.c_int64),
+                ("u64_value", C.c_uint64), ("mpfr_value", _voidp),
+                ("rational_value", _voidp)]
+
+
+class _RivalInput(C.Structure):
+    _fields_ = [("kind", _u32), ("value", _InputValue)]
 
 
 class _Execution(C.Structure):
@@ -194,9 +201,15 @@ _machine_new = _fn("rival_machine_new", _i32, [_voidp, C.POINTER(_u32), C.POINTE
 _machine_free = _fn("rival_machine_free", None, [_voidp])
 # This is faster version of apply when working strictly with floats
 _apply_f64 = _fn("rival_machine_apply_f64_to_f64", _i32, [_voidp, C.POINTER(C.c_double), _size, _voidp, _u32, C.POINTER(C.c_double), _size])
-# This is a slower version of apply when passing inputs as strings
-_apply_text = _fn("rival_machine_apply_text", _i32, [_voidp, C.POINTER(_TextInput), _size, _voidp, _u32, C.POINTER(_voidp), _size])
-_string_free = _fn("rival_string_free", None, [_voidp])
+# Typed inputs preserve exact Python integers and rational strings.
+_apply_any = _fn("rival_machine_apply_any_to_mpfr", _i32, [_voidp, C.POINTER(_RivalInput), _size, _voidp, _u32, C.POINTER(_voidp), _size])
+_mpfr = C.CDLL(C.util.find_library("mpfr") or "libmpfr.so")
+_mpfr_get_d = _mpfr.mpfr_get_d
+_mpfr_get_d.argtypes = [_voidp, C.c_int]
+_mpfr_get_d.restype = C.c_double
+_mpfr_zero_p = _mpfr.mpfr_zero_p
+_mpfr_zero_p.argtypes = [_voidp]
+_mpfr_zero_p.restype = C.c_int
 _set_profiling = _fn("rival_machine_set_profiling", _i32, [_voidp, C.c_bool])
 _get_profiling = _fn("rival_machine_get_profiling", C.c_bool, [_voidp])
 _profiler_reset = _fn("rival_machine_profiler_reset", _i32, [_voidp])
@@ -410,26 +423,15 @@ def _encode_input(value: object, expected: Optional[str], name: str) -> tuple[in
     if isinstance(value, bool):
         if expected == "real":
             raise TypeError(f"Input {name!r} must be int, float, or an exact rational string")
-        return 3, b"1" if value else b"0"
+        return 2, b"1" if value else b"0"
     if isinstance(value, int):
         return 0, str(Decimal(value)).encode("ascii")
     if isinstance(value, float):
         return 1, repr(value).encode("ascii")
     if isinstance(value, str):
         rational = _rational(value)
-        return 2, f"{Decimal(rational.numerator)}/{Decimal(rational.denominator)}".encode("ascii")
+        return 0, f"{Decimal(rational.numerator)}/{Decimal(rational.denominator)}".encode("ascii")
     raise TypeError(f"Input {name!r} must be int, float, bool, or an exact rational string")
-
-
-def _decode_output(text: str, kind: str):
-    if kind == "int":
-        return int(Decimal(text))
-    if kind == "bool":
-        return text == "1"
-    if kind == "float":
-        return float(text)
-    else:
-        raise NotImplementedError()
 
 
 class Machine:
@@ -465,7 +467,7 @@ class Machine:
             raise ValueError(f"Expected {len(self.variables)} input value(s) in variable order {self.variables}")
 
         # Fast float-pass
-        if all(type(value) is float for value in point) and all(disc != "int" for disc in self.discs):
+        if all(type(value) is float for value in point):
             args = (C.c_double * len(point))(*point)
             out = (C.c_double * self.output_count)()
             _check(_apply_f64(self._handle, args, len(args), None, int(policy), out, len(out)))
@@ -477,18 +479,23 @@ class Machine:
                 _encode_input(value, self.input_types[name], name)
                 for name, value in zip(self.variables, point)
             ]
-            args = (_TextInput * len(encoded))(*(_TextInput(kind, value) for kind, value in encoded))
+            owners = [value for kind, value in encoded if kind == 0 or kind == 2]
+            inputs = []
+            for kind, value in encoded:
+                if kind == 0:
+                    union = _InputValue(text=value)
+                elif kind == 1:
+                    union = _InputValue(f64_value=float(value))
+                else:
+                    union = _InputValue(bool_value=value == b"1")
+                inputs.append(_RivalInput(kind, union))
+            args = (_RivalInput * len(inputs))(*inputs)
             out = (_voidp * self.output_count)()
-            try:
-                _check(_apply_text(self._handle, args, len(args), None, int(policy), out, len(out)))
-                values = tuple(
-                    _decode_output(C.string_at(ptr).decode("ascii"), typ) if ptr else None
-                    for ptr, typ in zip(out, self.discs)
-                )
-            finally:
-                for ptr in out:
-                    if ptr:
-                        _string_free(ptr)
+            _check(_apply_any(self._handle, args, len(args), None, int(policy), out, len(out)))
+            values = tuple(
+                (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_get_d(ptr, 0)
+                for ptr, typ in zip(out, self.discs)
+            )
         return values[0] if self.output_count == 1 else values
 
     @property
@@ -542,10 +549,10 @@ def compile(expressions: list[str], variables: list[str], *, discs: list[str], m
     if len(discs) != len(parsed):
         raise ValueError("Provide one output type per expression")
 
-    disc_types = {"bool": DiscType.BOOL, "float": DiscType.F64, "int": DiscType.INT}
+    disc_types = {"bool": DiscType.BOOL, "float": DiscType.F64}
     for disc in discs:
         if disc not in disc_types:
-            raise ValueError(f"Discs must be float, bool or int, got {disc!r}")
+            raise ValueError(f"Discs must be 'float' or 'bool', got {disc!r}")
 
     # Little typecheck and inferring input types
     otypes = ["bool" if disc == "bool" else "real" for disc in discs]

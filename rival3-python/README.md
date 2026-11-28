@@ -24,4 +24,6 @@ with compile(["enabled"], ["enabled"], discs=["bool"]) as machine:
     result = machine.apply(True)
 ```
 
-Real inputs accept Python integers or floats; boolean inputs require `bool`.
+Real inputs accept Python integers, floats, or exact rational strings such as
+`"1/3"`; boolean inputs require `bool`. Outputs can be discretized as `float`
+or `bool`.
