@@ -16,7 +16,7 @@ def native_target() -> tuple[str, str]:
     arch = platform.machine().lower()
     arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
     if system == "Windows":
-        return f"{arch}-pc-windows-msvc", "rival3_ffi.dll"
+        return f"{arch}-windows", "rival3_ffi.dll"
     if system == "Darwin":
         return f"{arch}-apple-darwin", "librival3_ffi.dylib"
     return f"{arch}-unknown-linux-gnu", "librival3_ffi.so"
