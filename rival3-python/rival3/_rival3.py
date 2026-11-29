@@ -136,6 +136,14 @@ def _library_path() -> Path:
     packaged = Path(__file__).parent / "private" / "native" / subdir / filename
     if packaged.is_file():
         return packaged
+    # Editable installs import directly from the source tree. The setup build
+    # compiles the Rust library into the repository's Cargo target directory,
+    # rather than copying it into the source package as it does for wheels.
+    source_root = Path(__file__).resolve().parents[2]
+    for profile in ("release", "debug"):
+        built = source_root / "rival3-ffi" / "target" / profile / filename
+        if built.is_file():
+            return built
     env_path = os.environ.get("RIVAL3_LIBRARY")
     if env_path:
         return Path(env_path)
@@ -640,16 +648,11 @@ class Expr:
         if format == "bool":
             if rounding is not None:
                 raise ValueError("Boolean outputs do not support rounding")
-        elif format == "int64":
-            if rounding is None:
-                rounding = "RNE"
-            if rounding not in ("RNE", "RAZ", "RTZ"):
-                raise ValueError("int64 rounding must be 'RNE', 'RAZ', or 'RTZ'")
         else:
             if rounding is None:
                 rounding = "nearest"
             if rounding not in ("nearest", "up", "down", "toward_zero", "away_zero"):
-                raise ValueError("float64 rounding must be 'nearest', 'up', 'down', 'toward_zero', or 'away_zero'")
+                raise ValueError("rounding must be 'nearest', 'up', 'down', 'toward_zero', or 'away_zero'")
         object.__setattr__(self, "expr", expr)
         object.__setattr__(self, "format", format)
         object.__setattr__(self, "rounding", rounding)
@@ -685,11 +688,15 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
         for expr, handle in zip(exprs, handles):
             if expr.format != "int64":
                 rounded_handles.append(handle)
-            elif expr.rounding == "RNE":
+            elif expr.rounding == "nearest":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.ROUND), handle))
-            elif expr.rounding == "RTZ":
+            elif expr.rounding == "toward_zero":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.TRUNC), handle))
-            else:  # RAZ = ceil(x) for x >= 0, floor(x) otherwise.
+            elif expr.rounding == "up":
+                rounded_handles.append(_expr_unary(builder, int(UnaryOp.CEIL), handle))
+            elif expr.rounding == "down":
+                rounded_handles.append(_expr_unary(builder, int(UnaryOp.FLOOR), handle))
+            else:  # away_zero = ceil(x) for x >= 0, floor(x) otherwise.
                 zero = _expr_f64(builder, 0.0)
                 nonnegative = _expr_binary(builder, int(BinaryOp.GE), handle, zero)
                 up = _expr_unary(builder, int(UnaryOp.CEIL), handle)
@@ -705,8 +712,8 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
         _check(_options_profile_capacity(options, profile_capacity))
         handle_array = (_u32 * len(handles))(*handles)
         round_groups = {"nearest": 0, "up": 1, "down": 2, "toward_zero": 3, "away_zero": 4}
-        types = (_u32 * len(handles))(*(
-            int(disc_types[expr.format]) if expr.format in ("bool", "int64") or expr.rounding == "nearest"
+        types = (_u32 * len(handles))(*( 
+            int(disc_types[expr.format]) if expr.format == "bool" or expr.rounding == "nearest"
             else 4 + 3 * (round_groups[expr.rounding] - 1) + int(disc_types[expr.format]) - 1
             for expr in exprs
         ))
