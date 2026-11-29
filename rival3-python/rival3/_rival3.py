@@ -525,11 +525,12 @@ def _encode_input(value: object) -> tuple[_RivalInput, object]:
 class Machine:
     """A compiled Rival expression set. Close it when finished."""
 
-    def __init__(self, handle: int, variables: Sequence[str], input_types: Mapping[str, Optional[str]], discs: Sequence[str]):
+    def __init__(self, handle: int, variables: Sequence[str], input_types: Mapping[str, Optional[str]], discs: Sequence[str], roundings: Sequence[Optional[str]]):
         self._handle = handle
         self.variables = tuple(variables)
         self.input_types = dict(input_types)
         self.discs = tuple(discs)
+        self.roundings = tuple(roundings)
         self.output_count = len(discs)
 
     def close(self) -> None:
@@ -562,9 +563,11 @@ class Machine:
         args = (_RivalInput * len(encoded))(*(item for item, owner in encoded))
         out = (_voidp * self.output_count)()
         _check(_apply_any(self._handle, args, len(args), None, int(policy), out, len(out)))
+        mpfr_roundings = {"nearest": 0, "toward_zero": 1, "up": 2, "down": 3, "away_zero": 4}
         values = tuple(
-            (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_to_int(ptr) if typ == "int64" else _mpfr_get_d(ptr, 0)
-            for ptr, typ in zip(out, self.discs)
+            (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_to_int(ptr) if typ == "int64"
+            else _mpfr_get_d(ptr, mpfr_roundings[rounding or "nearest"])
+            for ptr, typ, rounding in zip(out, self.discs, self.roundings)
         )
         return values[0] if self.output_count == 1 else values
 
@@ -642,10 +645,11 @@ class Expr:
                 rounding = "RNE"
             if rounding not in ("RNE", "RAZ", "RTZ"):
                 raise ValueError("int64 rounding must be 'RNE', 'RAZ', or 'RTZ'")
-        elif rounding is None:
-            rounding = "nearest"
-        elif rounding != "nearest":
-            raise ValueError("Only 'nearest' rounding is currently supported")
+        else:
+            if rounding is None:
+                rounding = "nearest"
+            if rounding not in ("nearest", "up", "down", "toward_zero", "away_zero"):
+                raise ValueError("float64 rounding must be 'nearest', 'up', 'down', 'toward_zero', or 'away_zero'")
         object.__setattr__(self, "expr", expr)
         object.__setattr__(self, "format", format)
         object.__setattr__(self, "rounding", rounding)
@@ -700,9 +704,14 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
         _check(_options_max_precision(options, max_precision))
         _check(_options_profile_capacity(options, profile_capacity))
         handle_array = (_u32 * len(handles))(*handles)
-        types = (_u32 * len(handles))(*(int(disc_types[disc]) for disc in discs))
+        round_groups = {"nearest": 0, "up": 1, "down": 2, "toward_zero": 3, "away_zero": 4}
+        types = (_u32 * len(handles))(*(
+            int(disc_types[expr.format]) if expr.format in ("bool", "int64") or expr.rounding == "nearest"
+            else 4 + 3 * (round_groups[expr.rounding] - 1) + int(disc_types[expr.format]) - 1
+            for expr in exprs
+        ))
         _check(_machine_new(builder, handle_array, types, len(handles), options, C.byref(machine)))
-        return Machine(machine.value, variables, itypes, discs)
+        return Machine(machine.value, variables, itypes, discs, [expr.rounding for expr in exprs])
     finally:
         if options:
             _options_free(options)
