@@ -9,10 +9,11 @@ description = "Python bindings to the Rival 3 numerical evaluator"
 readme = "README.md"
 requires-python = ">=3.9"
 license = {text = "MIT"}
+dependencies = []
+urls = {Homepage = "https://github.com/herbie-fp/rival3", Repository = "https://github.com/herbie-fp/rival3"}
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "Operating System :: OS Independent",
 ]
 
 [tool.setuptools]

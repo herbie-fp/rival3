@@ -31,9 +31,10 @@ bare variables and boolean conditions. Runtime inputs are checked against the
 same declarations, even for unused variables.
 
 `Expr` requires an expression string and `format="float64"` or `format="bool"`.
-Numeric outputs default to `rounding="nearest"` (ties to even); this is currently
-the only supported rounding mode. Omit rounding for boolean outputs. Other
-formats and rounding modes are rejected until they are implemented.
+Numeric outputs default to `rounding="nearest"` (ties to even). Both `float64`
+and `int64` outputs accept the same modes: `nearest`, `up`, `down`,
+`toward_zero`, and `away_zero`. Omit rounding for boolean outputs; specifying
+one raises `ValueError`.
 
 This replaces the previous `compile(expressions, variables, discs=...)` API.
 Inputs may be exact numbers or floating-point values, including borrowed MPFR

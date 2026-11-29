@@ -25,7 +25,7 @@ def native_target() -> tuple[str, str]:
 class BuildWithRust(build_py):
     def run(self):
         subprocess.run(
-            ["cargo", "build", "--release", "--manifest-path", str(ROOT / "rival3-ffi/Cargo.toml")],
+            ["cargo", "build", "--locked", "--release", "--manifest-path", str(ROOT / "rival3-ffi/Cargo.toml")],
             cwd=ROOT,
             check=True,
         )

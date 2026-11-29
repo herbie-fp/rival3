@@ -11,6 +11,7 @@ import keyword
 from dataclasses import dataclass
 import os
 import platform
+import warnings
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -667,15 +668,31 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
     if any(not isinstance(expr, Expr) for expr in exprs):
         raise TypeError("Every expression must be an Expr")
     variables = tuple(var.name for var in vars)
-    if not exprs or len(set(variables)) != len(variables):
-        raise ValueError("Provide at least one expression and unique variable names")
+    if not exprs:
+        raise ValueError("Provide at least one expression")
+    seen_variables = set()
+    for var in vars:
+        if var.name in seen_variables:
+            raise ValueError(f"Variable name {var.name!r} is declared more than once")
+        seen_variables.add(var.name)
     expressions = [expr.expr for expr in exprs]
     discs = [expr.format for expr in exprs]
-    parsed = [ast.parse(expr, mode="eval").body for expr in expressions]
+    parsed = []
+    for index, source in enumerate(expressions):
+        try:
+            parsed.append(ast.parse(source, mode="eval").body)
+        except SyntaxError as exc:
+            raise SyntaxError(
+                f"Invalid output expression #{index + 1} {source!r}: {exc.msg}"
+                + (f" (line {exc.lineno}, column {exc.offset})" if exc.lineno else "")
+            ) from exc
     disc_types = {"bool": DiscType.BOOL, "float64": DiscType.F64, "int64": DiscType.BF70}
     itypes = {var.name: var.type for var in vars}
-    for tree, disc in zip(parsed, discs):
-        _infer_type(tree, itypes, "bool" if disc == "bool" else "real")
+    for index, (tree, disc, source) in enumerate(zip(parsed, discs, expressions), start=1):
+        try:
+            _infer_type(tree, itypes, "bool" if disc == "bool" else "real")
+        except (TypeError, ValueError) as exc:
+            raise type(exc)(f"Invalid output expression #{index} {source!r}: {exc}") from exc
 
     names = (_charp * len(variables))(*(v.encode() for v in variables))
     builder = _voidp()
@@ -683,7 +700,12 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
     options = _voidp()
     machine = _voidp()
     try:
-        handles = [_lower(tree, builder, source) for tree, source in zip(parsed, expressions)]
+        handles = []
+        for index, (tree, source) in enumerate(zip(parsed, expressions), start=1):
+            try:
+                handles.append(_lower(tree, builder, source))
+            except (TypeError, ValueError, ArithmeticError) as exc:
+                raise type(exc)(f"Could not compile output expression #{index} {source!r}: {exc}") from exc
         rounded_handles = []
         for expr, handle in zip(exprs, handles):
             if expr.format != "int64":
@@ -718,6 +740,21 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
             for expr in exprs
         ))
         _check(_machine_new(builder, handle_array, types, len(handles), options, C.byref(machine)))
+        used_variables = {
+            node.id
+            for tree in parsed
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id in itypes
+        }
+        unused_variables = [name for name in variables if name not in used_variables]
+        if unused_variables:
+            names = ", ".join(repr(name) for name in unused_variables)
+            warnings.warn(
+                f"Declared variable(s) {names} are not used by any output expression; "
+                "values must still be supplied to Machine.apply()",
+                UserWarning,
+                stacklevel=2,
+            )
         return Machine(machine.value, variables, itypes, discs, [expr.rounding for expr in exprs])
     finally:
         if options:
