@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-import matplotlib
+import matplotlib as mpl
 
 def plot_cnt_per_iters(outcomes, args):
     # Create figure
@@ -66,5 +66,7 @@ parser.add_argument('-o', '--output-path', dest='path', default="report")
 args = parser.parse_args()
 
 outcomes = load_outcomes(args.timeline)
-matplotlib.rcParams.update({'font.size': 12})
+mpl.rcParams.update({'font.size': 12})
+mpl.rcParams["pdf.fonttype"] = 42
+mpl.rcParams["ps.fonttype"] = 42
 plot_cnt_per_iters(outcomes, args)

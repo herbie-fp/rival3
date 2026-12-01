@@ -1,6 +1,6 @@
 import numpy as np
 from matplotlib import pyplot as plt, ticker
-import matplotlib
+import matplotlib as mpl
 import pandas as pd
 import json
 import argparse
@@ -101,5 +101,7 @@ parser.add_argument('-t', '--timeline', dest='timeline', default="report/timelin
 parser.add_argument('-o', '--output-path-valid', dest='path', default="report")
 
 args = parser.parse_args()
-matplotlib.rcParams.update({'font.size': 11})
+mpl.rcParams.update({'font.size': 11})
+mpl.rcParams["pdf.fonttype"] = 42
+mpl.rcParams["ps.fonttype"] = 42
 plot_histogram_valid(args)

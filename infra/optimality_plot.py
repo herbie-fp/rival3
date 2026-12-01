@@ -1,7 +1,7 @@
 import argparse
 import json
 
-import matplotlib
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import numpy as np
@@ -95,5 +95,7 @@ parser.add_argument("-t", "--timeline", dest="timeline", default="report/timelin
 parser.add_argument("-o", "--output-path", dest="path", default="report")
 args = parser.parse_args()
 
-matplotlib.rcParams.update({"font.size": 12})
+mpl.rcParams.update({"font.size": 12})
+mpl.rcParams["pdf.fonttype"] = 42
+mpl.rcParams["ps.fonttype"] = 42
 plot_optimality(load_optimality(args.timeline), args)
