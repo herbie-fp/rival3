@@ -1,4 +1,9 @@
 target/
+__pycache__/
+*.py[cod]
+*.egg-info/
+rival3-python/build/
+rival3-python/dist/
 dump-rival/
 .DS_Store
 *.zo

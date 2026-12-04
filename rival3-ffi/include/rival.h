@@ -37,6 +37,10 @@ enum RivalAnalysis
 typedef uint32_t RivalAnalysis;
 #endif // __cplusplus
 
+/**
+ * Codes 0–3 retain their original nearest-rounding meanings. Additional
+ * codes encode rounding modes for real formats only; booleans have no modes.
+ */
 enum RivalDiscType
 #ifdef __cplusplus
   : uint32_t
@@ -45,6 +49,22 @@ enum RivalDiscType
     RIVAL_DISC_TYPE_BOOL = 0,
     RIVAL_DISC_TYPE_F32 = 1,
     RIVAL_DISC_TYPE_F64 = 2,
+    /**
+     * 70-bit MPFR precision for integer-valued MPFR outputs.
+     */
+    RIVAL_DISC_TYPE_BF70 = 3,
+    RIVAL_DISC_TYPE_F32_UP = 4,
+    RIVAL_DISC_TYPE_F64_UP = 5,
+    RIVAL_DISC_TYPE_BF70_UP = 6,
+    RIVAL_DISC_TYPE_F32_DOWN = 7,
+    RIVAL_DISC_TYPE_F64_DOWN = 8,
+    RIVAL_DISC_TYPE_BF70_DOWN = 9,
+    RIVAL_DISC_TYPE_F32_ZERO = 10,
+    RIVAL_DISC_TYPE_F64_ZERO = 11,
+    RIVAL_DISC_TYPE_BF70_ZERO = 12,
+    RIVAL_DISC_TYPE_F32_AWAY = 13,
+    RIVAL_DISC_TYPE_F64_AWAY = 14,
+    RIVAL_DISC_TYPE_BF70_AWAY = 15,
 };
 #ifndef __cplusplus
 typedef uint32_t RivalDiscType;
