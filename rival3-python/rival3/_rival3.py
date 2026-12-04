@@ -188,24 +188,6 @@ class _RivalRational(C.Structure):
     _fields_ = [("numerator", C.c_int64), ("denominator", C.c_uint64)]
 
 
-class MPFRPointer:
-    """Borrow an initialized MPFR value, retaining its owner without freeing it.
-
-    The caller must keep the value valid for every apply call. The wrapper
-    cannot verify that the pointer addresses a valid, ABI-compatible MPFR value.
-    """
-
-    def __init__(self, pointer, *, owner):
-        if not isinstance(pointer, (C.c_void_p, C._Pointer)):
-            raise TypeError("pointer must be a ctypes pointer or c_void_p")
-        if not pointer:
-            raise ValueError("MPFR pointer must not be null")
-        if owner is None:
-            raise TypeError("owner must retain the initialized MPFR value")
-        self._pointer = pointer
-        self._owner = owner
-
-
 class _InputValue(C.Union):
     _fields_ = [("text", _charp), ("f64_value", C.c_double),
                 ("bool_value", C.c_bool), ("i64_value", C.c_int64),
@@ -493,8 +475,8 @@ def _validate_input(value: object, expected: Optional[str], name: str) -> None:
         raise TypeError(f"Input {name!r} must be bool")
     if expected == "real" and isinstance(value, bool):
         raise TypeError(f"Input {name!r} must be a real input, not bool")
-    if not isinstance(value, (bool, int, float, Fraction, str, MPFRPointer)):
-        raise TypeError(f"Input {name!r} must be int, float, bool, Fraction, str, or MPFRPointer")
+    if not isinstance(value, (bool, int, float, Fraction, str)):
+        raise TypeError(f"Input {name!r} must be int, float, bool, Fraction, or str")
 
 
 def _encode_input(value: object) -> tuple[_RivalInput, object]:
@@ -510,8 +492,6 @@ def _encode_input(value: object) -> tuple[_RivalInput, object]:
 
     if isinstance(value, bool):
         return tagged(_InputKind.BOOL, bool_value=value)
-    if isinstance(value, MPFRPointer):
-        return _RivalInput(_InputKind.MPFR, _InputValue(mpfr_value=C.cast(value._pointer, _voidp))), value
     if isinstance(value, int):
         if _MIN_I64 <= value <= _MAX_I64:
             return tagged(_InputKind.I64, i64_value=value)

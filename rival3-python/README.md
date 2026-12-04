@@ -30,20 +30,14 @@ These are logical types, independent of the numeric representation supplied to
 bare variables and boolean conditions. Runtime inputs are checked against the
 same declarations, even for unused variables.
 
-`Expr` requires an expression string and `format="float64"` or `format="bool"`.
+`Expr` requires an expression string and `format="float64"`, `format="bool"` or `format="int"`.
 Numeric outputs default to `rounding="nearest"` (ties to even). Both `float64`
 and `int64` outputs accept the same modes: `nearest`, `up`, `down`,
 `toward_zero`, and `away_zero`. Omit rounding for boolean outputs; specifying
 one raises `ValueError`.
 
-This replaces the previous `compile(expressions, variables, discs=...)` API.
-Inputs may be exact numbers or floating-point values, including borrowed MPFR
-values. Outputs remain Python `float` or `bool`. Analysis and hints are not yet
-exposed.
-
-Real inputs accept Python `int`, `float`, `fractions.Fraction`, `str`, and
-`MPFRPointer`; boolean inputs require `bool`. Inputs can be mixed in one call.
-Booleans are not accepted for declared real variables.
+Real inputs accept Python `int`, `float`, `fractions.Fraction`, and `str`;
+boolean inputs require `bool`. Inputs can be mixed in one call.
 
 Integers and fractions retain their exact values. Small integers and fractions
 use native FFI fields; larger values use exact text without rounding to float.
@@ -60,35 +54,12 @@ with compile(
     assert machine.apply("1/3") == 0.0
 ```
 
-Strings are passed unchanged as UTF-8 to the native parser, matching the Racket
-bindings. The parser supports decimal/scientific notation and integer fractions
-such as `"1/3"`. Embedded NUL characters raise `ValueError`; malformed native
-input raises a `RivalError` subclass. This replaces the previous Python-side
-finite-rational normalization and its `ValueError` behavior.
+Strings are passed unchanged as UTF-8 to the native parser.
+The parser supports decimal/scientific notation and integer fractions
+such as `"1/3"`. 
+Malformed native input raises a `RivalError` subclass.
 
-For interoperability with an existing MPFR allocation, use the exported
-`MPFRPointer(pointer, *, owner)` wrapper:
-
-```python
-from rival3 import MPFRPointer
-
-# pointer is a ctypes pointer or c_void_p to an initialized MPFR value;
-# allocation_owner is the object responsible for keeping that value alive.
-value = MPFRPointer(pointer, owner=allocation_owner)
-with compile(
-    vars=[Var("x", type="real")],
-    exprs=[Expr("x", format="float64")],
-) as machine:
-    result = machine.apply(value)
-```
-
-The wrapper retains the pointer and owner; it neither frees nor modifies the
-allocation. The caller must ensure that the pointer is valid, ABI-compatible
-with the native library, and remains initialized throughout each call (including
-avoiding explicit frees or concurrent mutation). Null pointers are rejected,
-but arbitrary pointer validity cannot be checked. Rival copies the MPFR value
-at its original precision during evaluation. No external bigfloat package is
-required or automatically adapted; `Decimal` is not an accepted input type.
+`Decimal` and MPFR pointers are not accepted as inputs.
 
 To run the binding tests from the repository root:
 
