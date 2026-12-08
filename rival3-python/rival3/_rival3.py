@@ -1,8 +1,7 @@
-"""ctypes interface and Python expression compiler for the Rival C ABI."""
+"""ctypes interface and symbolic machine compiler for the Rival C ABI."""
 
 from __future__ import annotations
 
-import ast
 import ctypes as C
 import ctypes.util
 from enum import IntEnum
@@ -11,11 +10,13 @@ import keyword
 from dataclasses import dataclass
 import os
 import platform
-import warnings
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import Mapping, Optional, Sequence, Union
+from typing import Mapping, Optional, Sequence
+
+from ._expressions import Expression, _require
+from ._dtypes import _DType
 
 ABI_VERSION = 4
 INVALID_EXPR = 0xFFFFFFFF
@@ -301,7 +302,7 @@ def _check(status: int) -> None:
 
 
 _UNARY = {
-    "neg": UnaryOp.NEG, "fabs": UnaryOp.FABS, "abs": UnaryOp.FABS,
+    "neg": UnaryOp.NEG, "abs": UnaryOp.FABS,
     "sqrt": UnaryOp.SQRT, "cbrt": UnaryOp.CBRT, "pow2": UnaryOp.POW2,
     "exp": UnaryOp.EXP, "exp2": UnaryOp.EXP2, "expm1": UnaryOp.EXPM1,
     "log": UnaryOp.LOG, "log2": UnaryOp.LOG2, "log10": UnaryOp.LOG10,
@@ -315,166 +316,53 @@ _UNARY = {
     "floor": UnaryOp.FLOOR, "trunc": UnaryOp.TRUNC, "not": UnaryOp.NOT,
     "error": UnaryOp.ERROR,
 }
-_BINARY = {ast.Add: BinaryOp.ADD, ast.Sub: BinaryOp.SUB, ast.Mult: BinaryOp.MUL,
-           ast.Div: BinaryOp.DIV, ast.Pow: BinaryOp.POW}
-_CALLS = {name: (code, 1) for name, code in _UNARY.items()}
-_CALLS.update({"pow": (BinaryOp.POW, 2), "hypot": (BinaryOp.HYPOT, 2),
-               "fmin": (BinaryOp.FMIN, 2), "fmax": (BinaryOp.FMAX, 2),
-               "fdim": (BinaryOp.FDIM, 2), "copysign": (BinaryOp.COPYSIGN, 2),
-               "fmod": (BinaryOp.FMOD, 2), "remainder": (BinaryOp.REMAINDER, 2),
-               "atan2": (BinaryOp.ATAN2, 2), "and": (BinaryOp.AND, 2),
-               "or": (BinaryOp.OR, 2), "fma": (TernaryOp.FMA, 3)})
-_COMPARE = {ast.Eq: BinaryOp.EQ, ast.NotEq: BinaryOp.NE, ast.Lt: BinaryOp.LT,
-            ast.LtE: BinaryOp.LE, ast.Gt: BinaryOp.GT, ast.GtE: BinaryOp.GE}
-_REAL_UNARY = {name for name, code in _UNARY.items() if code not in (UnaryOp.NOT, UnaryOp.ERROR)}
-_REAL_BINARY = {"pow", "hypot", "fmin", "fmax", "fdim", "copysign", "fmod", "remainder", "atan2"}
+_BINARY = {name: code for name, code in (
+    ("add", BinaryOp.ADD), ("sub", BinaryOp.SUB), ("mul", BinaryOp.MUL),
+    ("div", BinaryOp.DIV), ("pow", BinaryOp.POW), ("hypot", BinaryOp.HYPOT),
+    ("fmin", BinaryOp.FMIN), ("fmax", BinaryOp.FMAX), ("fdim", BinaryOp.FDIM),
+    ("copysign", BinaryOp.COPYSIGN), ("fmod", BinaryOp.FMOD),
+    ("remainder", BinaryOp.REMAINDER), ("atan2", BinaryOp.ATAN2),
+    ("and_", BinaryOp.AND), ("or_", BinaryOp.OR), ("xor", BinaryOp.NE),
+    ("eq", BinaryOp.EQ), ("ne", BinaryOp.NE), ("lt", BinaryOp.LT),
+    ("le", BinaryOp.LE), ("gt", BinaryOp.GT), ("ge", BinaryOp.GE),
+)}
+_UNARY["not_"] = UnaryOp.NOT
 
 
-# This function tries infer type of a variable given expected output type of an expression
-def _infer_type(node: ast.AST, variables: dict[str, Optional[str]], expected: str) -> str:
-    
-    def require(actual: Optional[str], wanted: str, what: str) -> str:
-        if actual != wanted:
-            raise TypeError(f"{what} must be {wanted}, got {actual}")
-        return wanted
-
-    if isinstance(node, ast.Constant):
-        actual = "bool" if isinstance(node.value, bool) else "real" if isinstance(node.value, (int, float)) else None
-        if actual is None:
-            raise ValueError("Only numeric and boolean literals are supported")
-        return require(actual, expected, f"literal {node.value}")
-    if isinstance(node, ast.Name):
-        if node.id in {"PI", "E", "INF", "NAN"}:
-            return require("real", expected, node.id)
-        if node.id not in variables:
-            raise ValueError(f"Variable {node.id!r} was not declared")
-        if variables[node.id] is None:
-            variables[node.id] = expected
+def _lower(node: Expression, builder: int, memo: dict) -> int:
+    # Identity keys avoid invoking symbolic equality and preserve shared nodes.
+    key = id(node)
+    if key in memo:
+        return memo[key]
+    kind = node._kind
+    if kind == "literal":
+        if node.type == "bool":
+            handle = _expr_f64(builder, float(node._value))
         else:
-            require(variables[node.id], expected, f"input {node.id!r}")
-        return variables[node.id]
-    if isinstance(node, ast.UnaryOp):
-        wanted = "bool" if isinstance(node.op, ast.Not) else "real"
-        if not isinstance(node.op, (ast.Not, ast.USub, ast.UAdd)):
-            raise ValueError("Unsupported unary operator")
-        require(expected, wanted, "unary expression")
-        _infer_type(node.operand, variables, wanted)
-        return wanted
-    if isinstance(node, ast.BinOp):
-        if isinstance(node.op, ast.BitXor):
-            wanted, operand_type = "bool", "bool"
-        elif type(node.op) in _BINARY:
-            wanted, operand_type = "real", "real"
+            exact = node._args[0]
+            handle = _expr_bigrational(
+                builder, str(Decimal(exact.numerator)).encode(),
+                str(Decimal(exact.denominator)).encode())
+    elif kind == "var":
+        handle = _expr_var(builder, node._value.encode())
+    elif kind == "constant":
+        if node._value == "NAN":
+            handle = _expr_f64(builder, math.nan)
         else:
-            raise ValueError("Unsupported binary operator")
-        require(expected, wanted, "binary expression")
-        _infer_type(node.left, variables, operand_type)
-        _infer_type(node.right, variables, operand_type)
-        return wanted
-    if isinstance(node, ast.Compare):
-        if not all(type(op) in _COMPARE for op in node.ops):
-            raise ValueError("Unsupported comparison operator")
-        require(expected, "bool", "comparison")
-        _infer_type(node.left, variables, "real")
-        for operand in node.comparators:
-            _infer_type(operand, variables, "real")
-        return "bool"
-    if isinstance(node, ast.BoolOp):
-        if not isinstance(node.op, (ast.And, ast.Or)):
-            raise ValueError("Unsupported boolean operator")
-        require(expected, "bool", "boolean expression")
-        for value in node.values:
-            _infer_type(value, variables, "bool")
-        return "bool"
-    if isinstance(node, ast.IfExp):
-        _infer_type(node.test, variables, "bool")
-        _infer_type(node.body, variables, expected)
-        _infer_type(node.orelse, variables, expected)
-        return expected
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-        name, args = node.func.id, node.args
-        if name in _REAL_UNARY and len(args) == 1:
-            wanted, arg_types = "real", ("real",)
-        elif name == "not" and len(args) == 1:
-            wanted, arg_types = "bool", ("bool",)
-        elif name == "error" and len(args) == 1:
-            wanted, arg_types = "bool", ("real",)
-        elif name in _REAL_BINARY and len(args) == 2:
-            wanted, arg_types = "real", ("real", "real")
-        elif name in {"and", "or"} and len(args) == 2:
-            wanted, arg_types = "bool", ("bool", "bool")
-        elif name == "fma" and len(args) == 3:
-            wanted, arg_types = "real", ("real", "real", "real")
+            handle = {"PI": _expr_pi, "E": _expr_e, "INF": _expr_inf}[node._value](builder)
+    else:
+        args = [_lower(arg, builder, memo) for arg in node._args]
+        if kind in _UNARY:
+            handle = _expr_unary(builder, int(_UNARY[kind]), *args)
+        elif kind in _BINARY:
+            handle = _expr_binary(builder, int(_BINARY[kind]), *args)
         else:
-            raise ValueError(f"Unsupported function or arity: {name}/{len(args)}")
-        require(expected, wanted, name)
-        for arg, arg_type in zip(args, arg_types):
-            _infer_type(arg, variables, arg_type)
-        return wanted
-    raise ValueError(f"Unsupported expression: {ast.dump(node, include_attributes=False)}")
-
-
-def _lower(node: ast.AST, builder: int, source: str) -> int:
-    # boolean literal
-    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
-        return _expr_f64(builder, 1.0 if node.value else 0.0)
-    # This avoids Python roundings!
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        if isinstance(node.value, int):
-            return _expr_bigint(builder, str(node.value).encode())
-        literal = ast.get_source_segment(source, node)
-        if literal is None:
-            raise ValueError("Could not recover numeric literal from expression")
-        literal = literal.replace("_", "")
-        exact = Fraction(Decimal(literal))
-        return _expr_bigrational(builder, str(exact.numerator).encode(), str(exact.denominator).encode())
-    if isinstance(node, ast.Name):
-        constants = {"PI": _expr_pi, "E": _expr_e, "INF": _expr_inf}
-        if node.id in constants:
-            return constants[node.id](builder)
-        if node.id == "NAN":
-            return _expr_f64(builder, math.nan)
-        return _expr_var(builder, node.id.encode())
-    if isinstance(node, ast.UnaryOp):
-        if isinstance(node.op, ast.USub):
-            return _expr_unary(builder, int(UnaryOp.NEG), _lower(node.operand, builder, source))
-        if isinstance(node.op, ast.Not):
-            return _expr_unary(builder, int(UnaryOp.NOT), _lower(node.operand, builder, source))
-        if isinstance(node.op, ast.UAdd):
-            return _lower(node.operand, builder, source)
-    if isinstance(node, ast.BinOp) and type(node.op) in _BINARY:
-        return _expr_binary(builder, int(_BINARY[type(node.op)]), _lower(node.left, builder, source), _lower(node.right, builder, source))
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitXor):
-        return _expr_binary(builder, int(BinaryOp.NE), _lower(node.left, builder, source), _lower(node.right, builder, source))
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-        name = node.func.id
-        if name in _CALLS:
-            code, arity = _CALLS[name]
-            if len(node.args) != arity:
-                raise ValueError(f"{name} expects {arity} argument(s)")
-            args = [_lower(arg, builder, source) for arg in node.args]
-            if arity == 1:
-                return _expr_unary(builder, int(code), args[0])
-            return _expr_ternary(builder, int(code), *args) if arity == 3 else _expr_binary(builder, int(code), *args)
-    if isinstance(node, ast.IfExp):
-        return _expr_ternary(builder, int(TernaryOp.IF), _lower(node.test, builder, source), _lower(node.body, builder, source), _lower(node.orelse, builder, source))
-    if isinstance(node, ast.Compare):
-        result = None
-        left = node.left
-        for op, right in zip(node.ops, node.comparators):
-            if type(op) not in _COMPARE:
-                raise ValueError("Unsupported comparison operator")
-            comparison = _expr_binary(builder, int(_COMPARE[type(op)]), _lower(left, builder, source), _lower(right, builder, source))
-            result = comparison if result is None else _expr_binary(builder, int(BinaryOp.AND), result, comparison)
-            left = right
-        return result
-    if isinstance(node, ast.BoolOp) and len(node.values) >= 2:
-        code = BinaryOp.AND if isinstance(node.op, ast.And) else BinaryOp.OR
-        result = _lower(node.values[0], builder, source)
-        for value in node.values[1:]:
-            result = _expr_binary(builder, int(code), result, _lower(value, builder, source))
-        return result
-    raise ValueError(f"Unsupported expression syntax: {ast.dump(node, include_attributes=False)}")
+            code = {"ite": TernaryOp.IF, "fma": TernaryOp.FMA}[kind]
+            handle = _expr_ternary(builder, int(code), *args)
+    if handle == INVALID_EXPR:
+        raise ValueError(f"Could not compile expression: {node}")
+    memo[key] = handle
+    return handle
 
 
 _MIN_I64 = -(1 << 63)
@@ -523,7 +411,7 @@ def _encode_input(value: object) -> tuple[_RivalInput, object]:
     raise TypeError(f"Unsupported input type: {type(value).__name__}")
 
 
-class Machine:
+class _Evaluator:
     """A compiled Rival expression set. Close it when finished."""
 
     def __init__(self, handle: int, variables: Sequence[str], input_types: Mapping[str, Optional[str]], discs: Sequence[str], roundings: Sequence[Optional[str]]):
@@ -604,111 +492,48 @@ class Machine:
         """Clear recorded instruction executions."""
         _check(_profiler_reset(self._handle))
 
-    
-
 
 @dataclass(frozen=True, init=False)
-class Var:
-    """A named input with logical type 'real' or 'bool'."""
-
-    name: str
-    type: str
-
-    def __init__(self, name: str, *, type: str):
-        if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
-            raise ValueError("Variable names must be Python identifiers, excluding keywords")
-        if name in {"PI", "E", "INF", "NAN"}:
-            raise ValueError(f"Variable name {name!r} is reserved for a constant")
-        if type not in ("real", "bool"):
-            raise ValueError("Variable type must be 'real' or 'bool'")
-        object.__setattr__(self, "name", name)
-        object.__setattr__(self, "type", type)
-
-
-@dataclass(frozen=True, init=False)
-class Expr:
+class _Output:
     """An expression with float64, int64, or boolean output."""
 
-    expr: str
-    format: str
-    rounding: Optional[str]
+    expr: Expression
+    dtype: _DType
 
-    def __init__(self, expr: str, *, format: str, rounding: Optional[str] = None):
-        if not isinstance(expr, str):
-            raise TypeError("Expression must be a string")
-        if format not in ("float64", "bool", "int64"):
-            raise ValueError("Output format must be 'float64', 'int64', or 'bool'")
-        if format == "bool":
-            if rounding is not None:
-                raise ValueError("Boolean outputs do not support rounding")
-        else:
-            if rounding is None:
-                rounding = "nearest"
-            if rounding not in ("nearest", "up", "down", "toward_zero", "away_zero"):
-                raise ValueError("rounding must be 'nearest', 'up', 'down', 'toward_zero', or 'away_zero'")
+    def __init__(self, expr: Expression, *, dtype: _DType):
+        _require(expr)
+        if not isinstance(dtype, _DType):
+            raise TypeError("dtype must be r.float64, r.int64, or r.bool (optionally configured with rnd)")
+        _require(expr, "bool" if dtype.name == "bool" else "real")
         object.__setattr__(self, "expr", expr)
-        object.__setattr__(self, "format", format)
-        object.__setattr__(self, "rounding", rounding)
+        object.__setattr__(self, "dtype", dtype)
 
 
-def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, profile_capacity: int = 10000) -> Machine:
-    """Compile typed inputs and output specifications, in their supplied order."""
-    if not isinstance(vars, list) or not isinstance(exprs, list):
-        raise TypeError("vars and exprs must be lists")
-    if any(not isinstance(var, Var) for var in vars):
-        raise TypeError("Every variable must be a Var")
-    if any(not isinstance(expr, Expr) for expr in exprs):
-        raise TypeError("Every expression must be an Expr")
-    variables = tuple(var.name for var in vars)
-    if not exprs:
-        raise ValueError("Provide at least one expression")
-    seen_variables = set()
-    for var in vars:
-        if var.name in seen_variables:
-            raise ValueError(f"Variable name {var.name!r} is declared more than once")
-        seen_variables.add(var.name)
-    expressions = [expr.expr for expr in exprs]
-    discs = [expr.format for expr in exprs]
-    parsed = []
-    for index, source in enumerate(expressions):
-        try:
-            parsed.append(ast.parse(source, mode="eval").body)
-        except SyntaxError as exc:
-            raise SyntaxError(
-                f"Invalid output expression #{index + 1} {source!r}: {exc.msg}"
-                + (f" (line {exc.lineno}, column {exc.offset})" if exc.lineno else "")
-            ) from exc
+def _compile(variables, exprs, max_precision, profile_capacity):
+    """Build a fresh evaluator without changing the public machine."""
+    itypes = {var._value: var.type for var in variables}
+    variables = tuple(itypes)
+    discs = [expr.dtype.name for expr in exprs]
     disc_types = {"bool": DiscType.BOOL, "float64": DiscType.F64, "int64": DiscType.BF70}
-    itypes = {var.name: var.type for var in vars}
-    for index, (tree, disc, source) in enumerate(zip(parsed, discs, expressions), start=1):
-        try:
-            _infer_type(tree, itypes, "bool" if disc == "bool" else "real")
-        except (TypeError, ValueError) as exc:
-            raise type(exc)(f"Invalid output expression #{index} {source!r}: {exc}") from exc
-
     names = (_charp * len(variables))(*(v.encode() for v in variables))
     builder = _voidp()
     _check(_builder_new(names, len(names), C.byref(builder)))
     options = _voidp()
     machine = _voidp()
     try:
-        handles = []
-        for index, (tree, source) in enumerate(zip(parsed, expressions), start=1):
-            try:
-                handles.append(_lower(tree, builder, source))
-            except (TypeError, ValueError, ArithmeticError) as exc:
-                raise type(exc)(f"Could not compile output expression #{index} {source!r}: {exc}") from exc
+        memo = {}
+        handles = [_lower(output.expr, builder, memo) for output in exprs]
         rounded_handles = []
         for expr, handle in zip(exprs, handles):
-            if expr.format != "int64":
+            if expr.dtype.name != "int64":
                 rounded_handles.append(handle)
-            elif expr.rounding == "nearest":
+            elif expr.dtype.rnd == "nearest":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.ROUND), handle))
-            elif expr.rounding == "toward_zero":
+            elif expr.dtype.rnd == "toward_zero":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.TRUNC), handle))
-            elif expr.rounding == "up":
+            elif expr.dtype.rnd == "up":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.CEIL), handle))
-            elif expr.rounding == "down":
+            elif expr.dtype.rnd == "down":
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.FLOOR), handle))
             else:  # away_zero = ceil(x) for x >= 0, floor(x) otherwise.
                 zero = _expr_f64(builder, 0.0)
@@ -729,27 +554,168 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
                      "down": Rounding.DOWN, "toward_zero": Rounding.TOWARD_ZERO,
                      "away_zero": Rounding.AWAY_ZERO, None: Rounding.NEAREST}
         types = (_DiscretizationCode * len(handles))(*(
-            _DiscretizationCode(int(disc_types[expr.format]), int(roundings[expr.rounding]))
+            _DiscretizationCode(int(disc_types[expr.dtype.name]), int(roundings[expr.dtype.rnd]))
             for expr in exprs
         ))
         _check(_machine_new(builder, handle_array, types, len(handles), options, C.byref(machine)))
-        used_variables = {
-            node.id
-            for tree in parsed
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Name) and node.id in itypes
-        }
-        unused_variables = [name for name in variables if name not in used_variables]
-        if unused_variables:
-            names = ", ".join(repr(name) for name in unused_variables)
-            warnings.warn(
-                f"Declared variable(s) {names} are not used by any output expression; "
-                "values must still be supplied to Machine.apply()",
-                UserWarning,
-                stacklevel=2,
-            )
-        return Machine(machine.value, variables, itypes, discs, [expr.rounding for expr in exprs])
+        return _Evaluator(machine.value, variables, itypes, discs, [expr.dtype.rnd for expr in exprs])
     finally:
         if options:
             _options_free(options)
         _builder_free(builder)
+
+
+class Machine:
+    """Ordered symbolic inputs and outputs, compiled on each successful add()."""
+
+    def __init__(self, *, max_precision: int = 10000, profile_capacity: int = 10000):
+        for name, value, upper in (("max_precision", max_precision, 2**32 - 1),
+                                   ("profile_capacity", profile_capacity, 2**(C.sizeof(_size) * 8) - 1)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            lower = 0 if name == "profile_capacity" else 1
+            if not lower <= value <= upper:
+                raise ValueError(f"{name} must be between {lower} and {upper}")
+        self._max_precision = max_precision
+        self._profile_capacity = profile_capacity
+        self._identity = object()
+        self._vars = []
+        self._outputs = []
+        self._compiled = None
+        self._closed = False
+        self._profiling = False
+
+    def _check_open(self):
+        if self._closed:
+            raise RuntimeError("Machine is closed")
+
+    def _variable(self, name, type):
+        self._check_open()
+        if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError("Variable names must be Python identifiers, excluding keywords")
+        if name in {"PI", "E", "INF", "NAN"}:
+            raise ValueError(f"Variable name {name!r} is reserved for a constant")
+        if name in self.variables:
+            raise ValueError(f"Variable name {name!r} is declared more than once")
+        variable = Expression("var", type, _value=name, _owner=self._identity)
+        variables = [*self._vars, variable]
+        # Keep apply's input signature current even when a variable is declared
+        # after the first output. Empty machines still allocate nothing native.
+        if self._outputs:
+            self._rebuild(variables, self._outputs)
+        self._vars = variables
+        return variable
+
+    def real_var(self, name):
+        return self._variable(name, "real")
+
+    def bool_var(self, name):
+        return self._variable(name, "bool")
+
+    def _rebuild(self, variables, outputs):
+        replacement = _compile(variables, outputs, self._max_precision, self._profile_capacity)
+        try:
+            replacement.profiling_enabled = self._profiling
+        except BaseException:
+            replacement.close()
+            raise
+        previous = self._compiled
+        self._compiled = replacement
+        if previous is not None:
+            previous.close()
+
+    def add(self, expr, *, dtype):
+        """Register an output and recompile all outputs; failure leaves state intact."""
+        self._check_open()
+        output = _Output(expr, dtype=dtype)
+        if expr._owner is not None and expr._owner is not self._identity:
+            raise ValueError("Expression belongs to a different machine")
+        outputs = [*self._outputs, output]
+        self._rebuild(self._vars, outputs)
+        self._outputs = outputs
+
+    def apply(self, *point):
+        """Evaluate inputs in variable declaration order."""
+        self._check_open()
+        if self._compiled is None:
+            raise RuntimeError("Machine has no output expressions")
+        return self._compiled.apply(*point)
+
+    @property
+    def variables(self):
+        return tuple(var._value for var in self._vars)
+
+    @property
+    def input_types(self):
+        return {var._value: var.type for var in self._vars}
+
+    @property
+    def discs(self):
+        return tuple(output.dtype.name for output in self._outputs)
+
+    @property
+    def dtypes(self):
+        return tuple(output.dtype for output in self._outputs)
+
+    @property
+    def roundings(self):
+        return tuple(output.dtype.rnd for output in self._outputs)
+
+    @property
+    def output_count(self):
+        return len(self._outputs)
+
+    @property
+    def profiling_enabled(self):
+        self._check_open()
+        return self._profiling
+
+    @profiling_enabled.setter
+    def profiling_enabled(self, enabled):
+        self._check_open()
+        enabled = bool(enabled)
+        if self._compiled is not None:
+            self._compiled.profiling_enabled = enabled
+        self._profiling = enabled
+
+    @property
+    def profiling_info(self):
+        self._check_open()
+        return [] if self._compiled is None else self._compiled.profiling_info
+
+    def reset_profiling(self):
+        self._check_open()
+        if self._compiled is not None:
+            self._compiled.reset_profiling()
+
+    def close(self):
+        if self._compiled is not None:
+            self._compiled.close()
+            self._compiled = None
+        self._closed = True
+
+    def __enter__(self):
+        self._check_open()
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def __del__(self):
+        compiled = getattr(self, "_compiled", None)
+        if compiled is not None:
+            compiled.close()
+
+    def __repr__(self):
+        variables = "\n".join(f"        {var}: {var.type}," for var in self._vars)
+        outputs = "\n".join(
+            f"        (expr={output.expr}, dtype={output.dtype!r}),"
+            for output in self._outputs)
+        state = "closed=True, " if self._closed else ""
+        return (f"RivalMachine({state}\n    vars=[\n{variables}\n    ],\n"
+                f"    exprs=[\n{outputs}\n    ],\n)")
+
+
+def machine(*, max_precision=10000, profile_capacity=10000):
+    """Create a Python machine; native allocation starts with the first add()."""
+    return Machine(max_precision=max_precision, profile_capacity=profile_capacity)

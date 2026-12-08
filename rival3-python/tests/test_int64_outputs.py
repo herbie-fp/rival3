@@ -1,15 +1,14 @@
 import unittest
 from fractions import Fraction
 
-from rival3 import Expr, InvalidInputError, Var, compile
+import rival3 as r
 
 
 class Int64OutputTest(unittest.TestCase):
-    def evaluate(self, expression, mode, value):
-        with compile(
-            vars=[Var("x", type="real")],
-            exprs=[Expr(expression, format="int64", rounding=mode)],
-        ) as machine:
+    def evaluate(self, mode, value):
+        with r.machine() as machine:
+            x = machine.real_var("x")
+            machine.add(x, dtype=r.int64(rnd=mode))
             return machine.apply(value)
 
     def test_rounding_modes(self):
@@ -23,82 +22,64 @@ class Int64OutputTest(unittest.TestCase):
         for mode, values in cases.items():
             for value, expected in values:
                 with self.subTest(mode=mode, value=value):
-                    self.assertEqual(self.evaluate("x", mode, value), expected)
+                    self.assertEqual(self.evaluate(mode, value), expected)
 
     def test_exact_input_and_i64_boundaries(self):
-        with compile(
-            vars=[Var("x", type="real"), Var("y", type="real")],
-            exprs=[Expr("x - y", format="int64")],
-        ) as machine:
+        with r.machine() as machine:
+            x, y = machine.real_var("x"), machine.real_var("y")
+            machine.add(x - y, dtype=r.int64)
             self.assertEqual(machine.apply(2**100 + 1, 2**100), 1)
             self.assertEqual(machine.apply(Fraction(3, 2), 0), 2)
 
-        with compile(
-            vars=[Var("x", type="real")],
-            exprs=[Expr("x", format="int64")],
-        ) as machine:
+        with r.machine() as machine:
+            x = machine.real_var("x")
+            machine.add(x, dtype=r.int64)
             self.assertEqual(machine.apply(-(2**63)), -(2**63))
             self.assertEqual(machine.apply(2**63 - 1), 2**63 - 1)
             with self.assertRaises(OverflowError):
                 machine.apply(2**63)
 
     def test_rounded_overflow_and_nonfinite(self):
-        with compile(
-            vars=[Var("x", type="real")],
-            exprs=[Expr("x", format="int64", rounding="nearest")],
-        ) as machine:
+        with r.machine() as machine:
+            x = machine.real_var("x")
+            machine.add(x, dtype=r.int64(rnd="nearest"))
             self.assertEqual(machine.apply("9223372036854775807.25"), 2**63 - 1)
             with self.assertRaises(OverflowError):
                 machine.apply("9223372036854775807.5")
-            with self.assertRaises(InvalidInputError):
+            with self.assertRaises(r.InvalidInputError):
                 machine.apply("INF")
-            with self.assertRaises(InvalidInputError):
+            with self.assertRaises(r.InvalidInputError):
                 machine.apply("NAN")
 
-        with compile(vars=[], exprs=[Expr("INF", format="int64")]) as machine:
+        with r.machine() as machine:
+            machine.add(r.INF, dtype=r.int64)
             with self.assertRaises(OverflowError):
                 machine.apply()
 
     def test_integer_literal_bases_and_mixed_outputs(self):
-        with compile(
-            vars=[],
-            exprs=[
-                Expr("0xff + 0b10 + 0o3", format="int64"),
-                Expr("1.25", format="float64"),
-                Expr("True", format="bool"),
-            ],
-        ) as machine:
+        with r.machine() as machine:
+            machine.add(r.real_lit(0xff) + r.real_lit(0b10) + r.real_lit(0o3), dtype=r.int64)
+            machine.add(r.real_lit("1.25"), dtype=r.float64)
+            machine.add(r.bool_lit(True), dtype=r.bool)
             self.assertEqual(machine.apply(), (260, 1.25, True))
 
     def test_expression_forms_and_decimal_literals(self):
-        with compile(
-            vars=[Var("x", type="real"), Var("y", type="real"), Var("flag", type="bool")],
-            exprs=[
-                Expr("fma(x, y, 1)", format="float64"),
-                Expr("x < y < 5", format="bool"),
-                Expr("x + 0.1 if flag else y", format="int64", rounding="toward_zero"),
-            ],
-        ) as machine:
+        with r.machine() as machine:
+            x, y, flag = machine.real_var("x"), machine.real_var("y"), machine.bool_var("flag")
+            machine.add(r.fma(x, y, r.real_lit(1)), dtype=r.float64)
+            machine.add((x < y) & (y < r.real_lit(5)), dtype=r.bool)
+            machine.add(flag.ite(x + r.real_lit("0.1"), y), dtype=r.int64(rnd="toward_zero"))
             self.assertEqual(machine.apply(2, 3, True), (7.0, True, 2))
             self.assertEqual(machine.apply(2, 3, False), (7.0, True, 3))
 
-        for expression in ('"text"', "x // 2", "x.real", "sqrt(x, 1)"):
-            with self.subTest(expression=expression), self.assertRaises(ValueError):
-                compile(
-                    vars=[Var("x", type="real")],
-                    exprs=[Expr(expression, format="float64")],
-                )
-
     def test_rounding_specification_and_input_types(self):
-        self.assertEqual(Expr("x", format="int64").rounding, "nearest")
-        for mode in ("RNE", "RAZ", "RTZ", "bad"):
-            with self.subTest(mode=mode), self.assertRaises(ValueError):
-                Expr("x", format="int64", rounding=mode)
-
-        with compile(
-            vars=[Var("x", type="real")],
-            exprs=[Expr("x", format="int64")],
-        ) as machine:
+        with r.machine() as machine:
+            x = machine.real_var("x")
+            for mode in ("RNE", "RAZ", "RTZ", "bad"):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    machine.add(x, dtype=r.int64(rnd=mode))
+            machine.add(x, dtype=r.int64)
+            self.assertEqual(machine.roundings, ("nearest",))
             with self.assertRaises(TypeError):
                 machine.apply(True)
             with self.assertRaises(ValueError):

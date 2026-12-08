@@ -2,17 +2,18 @@
 
 from ._rival3 import (
     ABIError,
-    Expr,
-    Var,
     InvalidInputError,
     MisuseError,
     RivalError,
     UnsamplableError,
     Machine,
-    compile,
+    machine,
 )
+from ._expressions import *
+from ._expressions import __all__ as _expression_exports
+from ._dtypes import float64, int64, bool
 
 __all__ = [
     "ABIError", "InvalidInputError", "Machine", "MisuseError", "RivalError",
-    "UnsamplableError", "Expr", "Var", "compile",
+    "UnsamplableError", "machine", "float64", "int64", "bool", *_expression_exports,
 ]
