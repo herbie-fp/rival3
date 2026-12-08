@@ -197,6 +197,9 @@ pub unsafe extern "C" fn rival_machine_new(
     out: *mut *mut RivalMachine,
 ) -> RivalError {
     status(|| {
+        if n_exprs == 0 {
+            return Err(RivalError::Misuse);
+        }
         let builder = unsafe { builder.as_ref() }.ok_or(RivalError::Misuse)?;
         let out = unsafe { out.as_mut() }.ok_or(RivalError::Misuse)?;
         let handles = unsafe { c_slice(expr_handles, n_exprs)? };

@@ -52,7 +52,7 @@ pub struct RivalDiscretization {
 impl RivalDiscretization {
     pub(crate) fn new(types: Vec<RivalDiscType>, precision: Option<u32>) -> Self {
         let precision = precision.unwrap_or_else(|| {
-            types.iter().map(|t| t.precision()).max().expect("at least one output format")
+            types.iter().map(|t| t.precision()).max().expect("machine requires an output")
         });
         Self { precision, types }
     }
