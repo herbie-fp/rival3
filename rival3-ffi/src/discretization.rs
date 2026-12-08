@@ -19,6 +19,15 @@ pub enum RivalDiscType {
 }
 
 impl RivalDiscType {
+    fn precision(self) -> u32 {
+        match self.format() {
+            0 => 2,
+            1 => f32::MANTISSA_DIGITS,
+            2 => f64::MANTISSA_DIGITS,
+            _ => 70,
+        }
+    }
+
     fn format(self) -> u32 {
         let code = self as u32;
         if code < 4 { code } else { (code - 4) % 3 + 1 }
@@ -41,20 +50,20 @@ pub struct RivalDiscretization {
 }
 
 impl RivalDiscretization {
-    pub(crate) fn new(types: Vec<RivalDiscType>, precision: u32) -> Self {
-        let precision = if types.iter().any(|t| t.format() == RivalDiscType::Bf70 as u32) {
-            precision.max(70)
-        } else { precision };
+    pub(crate) fn new(types: Vec<RivalDiscType>, precision: Option<u32>) -> Self {
+        let precision = precision.unwrap_or_else(|| {
+            types.iter().map(|t| t.precision()).max().expect("at least one output format")
+        });
         Self { precision, types }
     }
 
     pub(crate) fn convert(&self, idx: usize, v: &Float) -> Float {
         let ty = self.types[idx];
         match ty.format() {
-            2 => Float::with_val(f64::MANTISSA_DIGITS, v.to_f64_round(ty.round())),
-            1 => Float::with_val(f32::MANTISSA_DIGITS, v.to_f32_round(ty.round())),
+            2 => Float::with_val(ty.precision(), v.to_f64_round(ty.round())),
+            1 => Float::with_val(ty.precision(), v.to_f32_round(ty.round())),
             0 => v.clone(),
-            _ => Float::with_val_round(70, v, ty.round()).0,
+            _ => Float::with_val_round(ty.precision(), v, ty.round()).0,
         }
     }
 }

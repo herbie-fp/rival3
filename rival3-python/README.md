@@ -58,15 +58,3 @@ Strings are passed unchanged as UTF-8 to the native parser.
 The parser supports decimal/scientific notation and integer fractions
 such as `"1/3"`. 
 Malformed native input raises a `RivalError` subclass.
-
-`Decimal` and MPFR pointers are not accepted as inputs.
-
-To run the binding tests from the repository root:
-
-```sh
-cargo build --manifest-path rival3-ffi/Cargo.toml
-PYTHONPATH=rival3-python RIVAL3_LIBRARY="$PWD/rival3-ffi/target/debug/librival3_ffi.so" \
-    python3 -m unittest discover -s rival3-python/tests -v
-```
-
-Use the corresponding native-library filename on other platforms.
