@@ -37,37 +37,33 @@ enum RivalAnalysis
 typedef uint32_t RivalAnalysis;
 #endif // __cplusplus
 
-/**
- * Codes 0–3 retain their original nearest-rounding meanings. Additional
- * codes encode rounding modes for real formats only; booleans have no modes.
- */
-enum RivalDiscType
+enum RivalFormat
 #ifdef __cplusplus
   : uint32_t
 #endif // __cplusplus
  {
-    RIVAL_DISC_TYPE_BOOL = 0,
-    RIVAL_DISC_TYPE_F32 = 1,
-    RIVAL_DISC_TYPE_F64 = 2,
-    /**
-     * 70-bit MPFR precision for integer-valued MPFR outputs.
-     */
-    RIVAL_DISC_TYPE_BF70 = 3,
-    RIVAL_DISC_TYPE_F32_UP = 4,
-    RIVAL_DISC_TYPE_F64_UP = 5,
-    RIVAL_DISC_TYPE_BF70_UP = 6,
-    RIVAL_DISC_TYPE_F32_DOWN = 7,
-    RIVAL_DISC_TYPE_F64_DOWN = 8,
-    RIVAL_DISC_TYPE_BF70_DOWN = 9,
-    RIVAL_DISC_TYPE_F32_ZERO = 10,
-    RIVAL_DISC_TYPE_F64_ZERO = 11,
-    RIVAL_DISC_TYPE_BF70_ZERO = 12,
-    RIVAL_DISC_TYPE_F32_AWAY = 13,
-    RIVAL_DISC_TYPE_F64_AWAY = 14,
-    RIVAL_DISC_TYPE_BF70_AWAY = 15,
+    RIVAL_FORMAT_BOOL = 0,
+    RIVAL_FORMAT_F32 = 1,
+    RIVAL_FORMAT_F64 = 2,
+    RIVAL_FORMAT_BF70 = 3,
 };
 #ifndef __cplusplus
-typedef uint32_t RivalDiscType;
+typedef uint32_t RivalFormat;
+#endif // __cplusplus
+
+enum RivalRounding
+#ifdef __cplusplus
+  : uint32_t
+#endif // __cplusplus
+ {
+    RIVAL_ROUNDING_NEAREST = 0,
+    RIVAL_ROUNDING_UP = 1,
+    RIVAL_ROUNDING_DOWN = 2,
+    RIVAL_ROUNDING_TOWARD_ZERO = 3,
+    RIVAL_ROUNDING_AWAY_ZERO = 4,
+};
+#ifndef __cplusplus
+typedef uint32_t RivalRounding;
 #endif // __cplusplus
 
 enum RivalUnaryOp
@@ -225,6 +221,11 @@ typedef struct RivalMachineOptions RivalMachineOptions;
 typedef uint32_t RivalExpr;
 
 typedef struct {
+    uint32_t format;
+    uint32_t rounding;
+} RivalDiscretizationCode;
+
+typedef struct {
     int64_t numerator;
     uint64_t denominator;
 } RivalRational;
@@ -299,7 +300,7 @@ RivalExpr rival_expr_ternary(RivalExprBuilder *builder,
 
 RivalError rival_machine_new(const RivalExprBuilder *builder,
                              const RivalExpr *expr_handles,
-                             const RivalDiscType *types,
+                             const RivalDiscretizationCode *types,
                              size_t n_exprs,
                              const RivalMachineOptions *options,
                              RivalMachine **out);
@@ -402,6 +403,10 @@ RivalError rival_machine_options_new(RivalMachineOptions **out);
 
 void rival_machine_options_free(RivalMachineOptions *options);
 
+/**
+ * Override the target precision. By default, the target is the maximum
+ * precision of the selected output formats.
+ */
 RivalError rival_machine_options_set_target_precision(RivalMachineOptions *options,
                                                       uint32_t precision);
 

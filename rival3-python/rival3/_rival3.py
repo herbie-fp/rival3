@@ -96,6 +96,14 @@ class DiscType(IntEnum):
     BF70 = 3
 
 
+class Rounding(IntEnum):
+    NEAREST = 0
+    UP = 1
+    DOWN = 2
+    TOWARD_ZERO = 3
+    AWAY_ZERO = 4
+
+
 class OutputPolicy(IntEnum):
     REQUIRE_ALL = 0
     ALLOW_PARTIAL = 1
@@ -174,6 +182,10 @@ _i32 = C.c_int32
 _charp = C.c_char_p
 
 
+class _DiscretizationCode(C.Structure):
+    _fields_ = [("format", _u32), ("rounding", _u32)]
+
+
 class _InputKind(IntEnum):
     TEXT = 0
     F64 = 1
@@ -223,7 +235,7 @@ _options_new = _fn("rival_machine_options_new", _i32, [C.POINTER(_voidp)])
 _options_free = _fn("rival_machine_options_free", None, [_voidp])
 _options_max_precision = _fn("rival_machine_options_set_max_precision", _i32, [_voidp, _u32])
 _options_profile_capacity = _fn("rival_machine_options_set_profile_capacity", _i32, [_voidp, _size])
-_machine_new = _fn("rival_machine_new", _i32, [_voidp, C.POINTER(_u32), C.POINTER(_u32), _size, _voidp, C.POINTER(_voidp)])
+_machine_new = _fn("rival_machine_new", _i32, [_voidp, C.POINTER(_u32), C.POINTER(_DiscretizationCode), _size, _voidp, C.POINTER(_voidp)])
 _machine_free = _fn("rival_machine_free", None, [_voidp])
 # Typed inputs preserve exact Python integers and rational strings.
 _apply_any = _fn("rival_machine_apply_any_to_mpfr", _i32, [_voidp, C.POINTER(_RivalInput), _size, _voidp, _u32, C.POINTER(_voidp), _size])
@@ -713,10 +725,11 @@ def compile(*, vars: list[Var], exprs: list[Expr], max_precision: int = 10000, p
         _check(_options_max_precision(options, max_precision))
         _check(_options_profile_capacity(options, profile_capacity))
         handle_array = (_u32 * len(handles))(*handles)
-        round_groups = {"nearest": 0, "up": 1, "down": 2, "toward_zero": 3, "away_zero": 4}
-        types = (_u32 * len(handles))(*( 
-            int(disc_types[expr.format]) if expr.format == "bool" or expr.rounding == "nearest"
-            else 4 + 3 * (round_groups[expr.rounding] - 1) + int(disc_types[expr.format]) - 1
+        roundings = {"nearest": Rounding.NEAREST, "up": Rounding.UP,
+                     "down": Rounding.DOWN, "toward_zero": Rounding.TOWARD_ZERO,
+                     "away_zero": Rounding.AWAY_ZERO, None: Rounding.NEAREST}
+        types = (_DiscretizationCode * len(handles))(*(
+            _DiscretizationCode(int(disc_types[expr.format]), int(roundings[expr.rounding]))
             for expr in exprs
         ))
         _check(_machine_new(builder, handle_array, types, len(handles), options, C.byref(machine)))

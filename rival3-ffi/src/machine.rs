@@ -1,15 +1,11 @@
-use crate::discretization::{RivalDiscType, RivalDiscretization};
+use crate::discretization::{RivalDiscType, RivalDiscretization, RivalDiscretizationCode};
 use crate::expr::{RivalExpr, RivalExprBuilder};
 use crate::options::RivalMachineOptions;
 use crate::profile::InstructionNames;
-use crate::{
-    DiscTypeCode, OutputPolicyCode, RivalError, c_slice, c_slice_mut, mpfr_srcptr, status,
-};
+use crate::{OutputPolicyCode, RivalError, c_slice, c_slice_mut, mpfr_srcptr, status};
 use gmp_mpfr_sys::mpfr;
 use num_enum::TryFromPrimitive;
-use rival::{
-    Discretization, Hint, Input, InputRange, Ival, Machine, MachineBuilder, OutputPolicy,
-};
+use rival::{Hint, Input, InputRange, Ival, Machine, MachineBuilder, OutputPolicy};
 use rug::{Float, Rational};
 use std::ffi::{CStr, c_char};
 
@@ -191,7 +187,7 @@ fn write_f64_outputs(outputs: &[Ival], disc: &RivalDiscretization, out: &mut [f6
 pub unsafe extern "C" fn rival_machine_new(
     builder: *const RivalExprBuilder,
     expr_handles: *const RivalExpr,
-    types: *const DiscTypeCode,
+    types: *const RivalDiscretizationCode,
     n_exprs: usize,
     options: *const RivalMachineOptions,
     out: *mut *mut RivalMachine,
@@ -209,7 +205,8 @@ pub unsafe extern "C" fn rival_machine_new(
 
         let types = types
             .iter()
-            .map(|&code| RivalDiscType::try_from(code))
+            .copied()
+            .map(RivalDiscType::try_from)
             .collect::<Result<Vec<_>, _>>()?;
         let outputs = builder.outputs(handles).ok_or(RivalError::Misuse)?;
 
@@ -286,9 +283,7 @@ pub unsafe extern "C" fn rival_machine_apply_mpfr_to_mpfr(
             .iter()
             .map(|&ptr| unsafe { copy_mpfr(ptr).map(Input::from) })
             .collect::<Result<_, _>>()?;
-        let outputs = machine
-            .machine
-            .apply(&inputs, hints, policy)?;
+        let outputs = machine.machine.apply(&inputs, hints, policy)?;
         write_outputs(machine, &outputs, out);
         Ok(())
     })
@@ -320,9 +315,7 @@ pub unsafe extern "C" fn rival_machine_apply_any_to_mpfr(
             .iter()
             .map(|input| unsafe { parse_input(input) })
             .collect::<Result<Vec<_>, _>>()?;
-        let outputs = machine
-            .machine
-            .apply(&inputs, hints, policy)?;
+        let outputs = machine.machine.apply(&inputs, hints, policy)?;
         write_outputs(machine, &outputs, out);
         Ok(())
     })
@@ -351,9 +344,7 @@ pub unsafe extern "C" fn rival_machine_apply_f64_to_mpfr(
         let out = unsafe { c_slice_mut(out, n_out)? };
 
         let inputs: Vec<Input> = args.iter().copied().map(Input::from).collect();
-        let outputs = machine
-            .machine
-            .apply(&inputs, hints, policy)?;
+        let outputs = machine.machine.apply(&inputs, hints, policy)?;
         write_outputs(machine, &outputs, out);
         Ok(())
     })
@@ -381,9 +372,7 @@ pub unsafe extern "C" fn rival_machine_apply_f64_to_f64(
         let out = unsafe { c_slice_mut(out, n_out)? };
 
         let inputs: Vec<Input> = args.iter().copied().map(Input::from).collect();
-        let outputs = machine
-            .machine
-            .apply(&inputs, hints, policy)?;
+        let outputs = machine.machine.apply(&inputs, hints, policy)?;
         write_f64_outputs(&outputs, machine.machine.discretization(), out);
         Ok(())
     })

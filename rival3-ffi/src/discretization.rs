@@ -1,44 +1,81 @@
 use num_enum::TryFromPrimitive;
 use rival::Discretization;
-use rug::{float::Round, Float};
+use rug::{Float, float::Round};
 
-/// Codes 0–3 retain their original nearest-rounding meanings. Additional
-/// codes encode rounding modes for real formats only; booleans have no modes.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
-pub enum RivalDiscType {
+pub enum RivalFormat {
     Bool = 0,
     F32 = 1,
     F64 = 2,
-    /// 70-bit MPFR precision for integer-valued MPFR outputs.
     Bf70 = 3,
-    F32Up = 4, F64Up = 5, Bf70Up = 6,
-    F32Down = 7, F64Down = 8, Bf70Down = 9,
-    F32Zero = 10, F64Zero = 11, Bf70Zero = 12,
-    F32Away = 13, F64Away = 14, Bf70Away = 15,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+pub enum RivalRounding {
+    Nearest = 0,
+    Up = 1,
+    Down = 2,
+    TowardZero = 3,
+    AwayZero = 4,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RivalDiscretizationCode {
+    pub format: u32,
+    pub rounding: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RivalDiscType {
+    format: RivalFormat,
+    rounding: RivalRounding,
+}
+
+impl TryFrom<RivalDiscretizationCode> for RivalDiscType {
+    type Error = crate::RivalError;
+
+    fn try_from(code: RivalDiscretizationCode) -> Result<Self, Self::Error> {
+        let format = RivalFormat::try_from(code.format)?;
+        let rounding = RivalRounding::try_from(code.rounding)?;
+        if format == RivalFormat::Bool && rounding != RivalRounding::Nearest {
+            return Err(crate::RivalError::Misuse);
+        }
+        Ok(Self { format, rounding })
+    }
 }
 
 impl RivalDiscType {
     fn precision(self) -> u32 {
-        match self.format() {
-            0 => 2,
-            1 => f32::MANTISSA_DIGITS,
-            2 => f64::MANTISSA_DIGITS,
-            _ => 70,
-        }
+        self.format.precision()
     }
 
-    fn format(self) -> u32 {
-        let code = self as u32;
-        if code < 4 { code } else { (code - 4) % 3 + 1 }
-    }
     fn round(self) -> Round {
-        match self as u32 {
-            0..=3 => Round::Nearest,
-            4..=6 => Round::Up,
-            7..=9 => Round::Down,
-            10..=12 => Round::Zero,
-            _ => Round::AwayZero,
+        self.rounding.round()
+    }
+}
+
+impl RivalFormat {
+    fn precision(self) -> u32 {
+        match self {
+            Self::Bool => 2,
+            Self::F32 => f32::MANTISSA_DIGITS,
+            Self::F64 => f64::MANTISSA_DIGITS,
+            Self::Bf70 => 70,
+        }
+    }
+}
+
+impl RivalRounding {
+    fn round(self) -> Round {
+        match self {
+            Self::Nearest => Round::Nearest,
+            Self::Up => Round::Up,
+            Self::Down => Round::Down,
+            Self::TowardZero => Round::Zero,
+            Self::AwayZero => Round::AwayZero,
         }
     }
 }
@@ -59,26 +96,42 @@ impl RivalDiscretization {
 
     pub(crate) fn convert(&self, idx: usize, v: &Float) -> Float {
         let ty = self.types[idx];
-        match ty.format() {
-            2 => Float::with_val(ty.precision(), v.to_f64_round(ty.round())),
-            1 => Float::with_val(ty.precision(), v.to_f32_round(ty.round())),
-            0 => v.clone(),
-            _ => Float::with_val_round(ty.precision(), v, ty.round()).0,
+        match ty.format {
+            RivalFormat::F64 => Float::with_val(ty.precision(), v.to_f64_round(ty.round())),
+            RivalFormat::F32 => Float::with_val(ty.precision(), v.to_f32_round(ty.round())),
+            RivalFormat::Bool => v.clone(),
+            RivalFormat::Bf70 => Float::with_val_round(ty.precision(), v, ty.round()).0,
         }
     }
 }
 
 impl Discretization for RivalDiscretization {
-    fn target(&self) -> u32 { self.precision }
-    fn convert(&self, idx: usize, v: &Float) -> Float { self.convert(idx, v) }
+    fn target(&self) -> u32 {
+        self.precision
+    }
+    fn convert(&self, idx: usize, v: &Float) -> Float {
+        self.convert(idx, v)
+    }
     fn distance(&self, idx: usize, lo: &Float, hi: &Float) -> usize {
-        match self.types[idx].format() {
-            0 => if lo == hi { 0 } else { 2 },
-            3 => if lo == hi { 0 } else {
-                let mut next = lo.clone(); next.next_up(); if &next == hi { 1 } else { 2 }
-            },
-            1 => ordinal_distance_f32(lo.to_f32(), hi.to_f32()),
-            _ => ordinal_distance_f64(lo.to_f64(), hi.to_f64()),
+        match self.types[idx].format {
+            RivalFormat::Bool => {
+                if lo == hi {
+                    0
+                } else {
+                    2
+                }
+            }
+            RivalFormat::Bf70 => {
+                if lo == hi {
+                    0
+                } else {
+                    let mut next = lo.clone();
+                    next.next_up();
+                    if &next == hi { 1 } else { 2 }
+                }
+            }
+            RivalFormat::F32 => ordinal_distance_f32(lo.to_f32(), hi.to_f32()),
+            RivalFormat::F64 => ordinal_distance_f64(lo.to_f64(), hi.to_f64()),
         }
     }
 }
