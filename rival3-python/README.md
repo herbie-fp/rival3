@@ -11,9 +11,9 @@ with r.machine() as m:
 
     m.add(
         y.ite(x + r.real_lit("1e400"), r.real_lit(1)),
-        dtype=r.float64(rnd="nearest"),
+        dtype=r.float64(rnd=r.nearest),
     )
-    m.add(r.sin(x), dtype=r.int64(rnd="up"))
+    m.add(r.sin(x), dtype=r.int64(rnd=r.up))
 
     print(m)
     assert m.apply(2, True) == (float("inf"), 1)
@@ -51,8 +51,9 @@ several variables at once; each returns a tuple in declaration order.
 
 `add` requires `dtype=r.float64`, `dtype=r.int64`, or `dtype=r.bool`.
 Numeric dtypes default to nearest rounding (ties to even). Configure rounding
-on the dtype: `dtype=r.float64(rnd="up")` or `dtype=r.int64(rnd="down")`.
-Both numeric dtypes accept `nearest`, `up`, `down`, `toward_zero`, and `away_zero`.
+on the dtype: `dtype=r.float64(rnd=r.up)` or `dtype=r.int64(rnd=r.down)`.
+Both numeric dtypes accept the rounding objects `r.nearest`, `r.up`, `r.down`,
+`r.toward_zero`, and `r.away_zero`.
 Dtypes are immutable and reusable; configuring one does not change its default.
 Boolean outputs use `dtype=r.bool` and do not accept rounding. `int64` results outside the signed
 64-bit range raise `OverflowError`.

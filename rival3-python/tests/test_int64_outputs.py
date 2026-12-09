@@ -13,11 +13,11 @@ class Int64OutputTest(unittest.TestCase):
 
     def test_rounding_modes(self):
         cases = {
-            "nearest": [("0.5", 0), ("1.5", 2), ("2.5", 2), ("-1.5", -2), ("-2.5", -2)],
-            "away_zero": [("0", 0), ("0.01", 1), ("-0.01", -1), ("2", 2), ("-2", -2)],
-            "toward_zero": [("1.99", 1), ("-1.99", -1), ("0.99", 0), ("-0.99", 0)],
-            "up": [("1.01", 2), ("-1.01", -1)],
-            "down": [("1.99", 1), ("-1.01", -2)],
+            r.nearest: [("0.5", 0), ("1.5", 2), ("2.5", 2), ("-1.5", -2), ("-2.5", -2)],
+            r.away_zero: [("0", 0), ("0.01", 1), ("-0.01", -1), ("2", 2), ("-2", -2)],
+            r.toward_zero: [("1.99", 1), ("-1.99", -1), ("0.99", 0), ("-0.99", 0)],
+            r.up: [("1.01", 2), ("-1.01", -1)],
+            r.down: [("1.99", 1), ("-1.01", -2)],
         }
         for mode, values in cases.items():
             for value, expected in values:
@@ -42,7 +42,7 @@ class Int64OutputTest(unittest.TestCase):
     def test_rounded_overflow_and_nonfinite(self):
         with r.machine() as machine:
             x = machine.real_var("x")
-            machine.add(x, dtype=r.int64(rnd="nearest"))
+            machine.add(x, dtype=r.int64(rnd=r.nearest))
             self.assertEqual(machine.apply("9223372036854775807.25"), 2**63 - 1)
             with self.assertRaises(OverflowError):
                 machine.apply("9223372036854775807.5")
@@ -68,18 +68,18 @@ class Int64OutputTest(unittest.TestCase):
             x, y, flag = machine.real_var("x"), machine.real_var("y"), machine.bool_var("flag")
             machine.add(r.fma(x, y, r.real_lit(1)), dtype=r.float64)
             machine.add((x < y) & (y < r.real_lit(5)), dtype=r.bool)
-            machine.add(flag.ite(x + r.real_lit("0.1"), y), dtype=r.int64(rnd="toward_zero"))
+            machine.add(flag.ite(x + r.real_lit("0.1"), y), dtype=r.int64(rnd=r.toward_zero))
             self.assertEqual(machine.apply(2, 3, True), (7.0, True, 2))
             self.assertEqual(machine.apply(2, 3, False), (7.0, True, 3))
 
     def test_rounding_specification_and_input_types(self):
         with r.machine() as machine:
             x = machine.real_var("x")
-            for mode in ("RNE", "RAZ", "RTZ", "bad"):
-                with self.subTest(mode=mode), self.assertRaises(ValueError):
+            for mode in ("nearest", "RNE", "RAZ", "RTZ", "bad"):
+                with self.subTest(mode=mode), self.assertRaises(TypeError):
                     machine.add(x, dtype=r.int64(rnd=mode))
             machine.add(x, dtype=r.int64)
-            self.assertEqual(machine.roundings, ("nearest",))
+            self.assertEqual(machine.roundings, (r.nearest,))
             with self.assertRaises(TypeError):
                 machine.apply(True)
             with self.assertRaises(ValueError):

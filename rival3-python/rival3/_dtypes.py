@@ -3,15 +3,14 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from ._roundings import Rounding, nearest
+
 
 _UNSET = object()
-_ROUNDINGS = ("nearest", "up", "down", "toward_zero", "away_zero")
-
-
 @dataclass(frozen=True, repr=False)
 class _DType:
     name: str
-    rnd: Optional[str] = None
+    rnd: Optional[Rounding] = None
 
     def __post_init__(self):
         if self.name not in ("float64", "int64", "bool"):
@@ -19,8 +18,8 @@ class _DType:
         if self.name == "bool":
             if self.rnd is not None:
                 raise ValueError("Boolean outputs do not support rounding")
-        elif self.rnd not in _ROUNDINGS:
-            raise ValueError(f"rnd must be one of {', '.join(_ROUNDINGS)}")
+        elif not isinstance(self.rnd, Rounding):
+            raise TypeError("rnd must be a rounding object such as r.nearest or r.up")
 
     def __call__(self, *, rnd=_UNSET):
         if rnd is _UNSET:
@@ -30,13 +29,15 @@ class _DType:
         return _DType(self.name, rnd)
 
     def __repr__(self):
-        if self.rnd in (None, "nearest"):
+        if self.rnd in (None, nearest):
             return f"r.{self.name}"
         return f"r.{self.name}(rnd={self.rnd!r})"
 
 
-float64 = _DType("float64", "nearest")
-int64 = _DType("int64", "nearest")
+float64 = _DType("float64", nearest)
+int64 = _DType("int64", nearest)
+# Short alias retained for parity with the public dtype API.
+int = int64
 bool = _DType("bool")
 
-__all__ = ["float64", "int64", "bool"]
+__all__ = ["float64", "int64", "int", "bool"]

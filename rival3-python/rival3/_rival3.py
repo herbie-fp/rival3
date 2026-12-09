@@ -17,6 +17,7 @@ from typing import Mapping, Optional, Sequence
 
 from ._expressions import Expression, _require
 from ._dtypes import _DType
+from ._roundings import Rounding as _PublicRounding
 
 ABI_VERSION = 4
 INVALID_EXPR = 0xFFFFFFFF
@@ -414,7 +415,7 @@ def _encode_input(value: object) -> tuple[_RivalInput, object]:
 class _Evaluator:
     """A compiled Rival expression set. Close it when finished."""
 
-    def __init__(self, handle: int, variables: Sequence[str], input_types: Mapping[str, Optional[str]], discs: Sequence[str], roundings: Sequence[Optional[str]]):
+    def __init__(self, handle: int, variables: Sequence[str], input_types: Mapping[str, Optional[str]], discs: Sequence[str], roundings: Sequence[Optional[_PublicRounding]]):
         self._handle = handle
         self.variables = tuple(variables)
         self.input_types = dict(input_types)
@@ -452,10 +453,14 @@ class _Evaluator:
         args = (_RivalInput * len(encoded))(*(item for item, owner in encoded))
         out = (_voidp * self.output_count)()
         _check(_apply_any(self._handle, args, len(args), None, int(policy), out, len(out)))
-        mpfr_roundings = {"nearest": 0, "toward_zero": 1, "up": 2, "down": 3, "away_zero": 4}
+        mpfr_roundings = {
+            _PublicRounding.nearest: 0, _PublicRounding.toward_zero: 1,
+            _PublicRounding.up: 2, _PublicRounding.down: 3,
+            _PublicRounding.away_zero: 4,
+        }
         values = tuple(
             (not _mpfr_zero_p(ptr)) if typ == "bool" else _mpfr_to_int(ptr) if typ == "int64"
-            else _mpfr_get_d(ptr, mpfr_roundings[rounding or "nearest"])
+            else _mpfr_get_d(ptr, mpfr_roundings[rounding or _PublicRounding.nearest])
             for ptr, typ, rounding in zip(out, self.discs, self.roundings)
         )
         return values[0] if self.output_count == 1 else values
@@ -527,13 +532,13 @@ def _compile(variables, exprs, max_precision, profile_capacity):
         for expr, handle in zip(exprs, handles):
             if expr.dtype.name != "int64":
                 rounded_handles.append(handle)
-            elif expr.dtype.rnd == "nearest":
+            elif expr.dtype.rnd is _PublicRounding.nearest:
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.ROUND), handle))
-            elif expr.dtype.rnd == "toward_zero":
+            elif expr.dtype.rnd is _PublicRounding.toward_zero:
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.TRUNC), handle))
-            elif expr.dtype.rnd == "up":
+            elif expr.dtype.rnd is _PublicRounding.up:
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.CEIL), handle))
-            elif expr.dtype.rnd == "down":
+            elif expr.dtype.rnd is _PublicRounding.down:
                 rounded_handles.append(_expr_unary(builder, int(UnaryOp.FLOOR), handle))
             else:  # away_zero = ceil(x) for x >= 0, floor(x) otherwise.
                 zero = _expr_f64(builder, 0.0)
@@ -550,11 +555,11 @@ def _compile(variables, exprs, max_precision, profile_capacity):
         _check(_options_max_precision(options, max_precision))
         _check(_options_profile_capacity(options, profile_capacity))
         handle_array = (_u32 * len(handles))(*handles)
-        roundings = {"nearest": Rounding.NEAREST, "up": Rounding.UP,
-                     "down": Rounding.DOWN, "toward_zero": Rounding.TOWARD_ZERO,
-                     "away_zero": Rounding.AWAY_ZERO, None: Rounding.NEAREST}
         types = (_DiscretizationCode * len(handles))(*(
-            _DiscretizationCode(int(disc_types[expr.dtype.name]), int(roundings[expr.dtype.rnd]))
+            _DiscretizationCode(
+                int(disc_types[expr.dtype.name]),
+                int(expr.dtype.rnd.value if expr.dtype.rnd is not None else Rounding.NEAREST),
+            )
             for expr in exprs
         ))
         _check(_machine_new(builder, handle_array, types, len(handles), options, C.byref(machine)))

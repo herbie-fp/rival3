@@ -13,32 +13,32 @@ from rival3 import _rival3 as binding
 
 class MachineTest(unittest.TestCase):
     def test_dtype_configuration_and_int_alias(self):
-        upwards = r.int(rnd="up")
-        downwards = upwards(rnd="down")
+        upwards = r.int(rnd=r.up)
+        downwards = upwards(rnd=r.down)
         with r.machine() as machine:
             x = machine.real_var("x")
             machine.add(x, dtype=upwards)
             machine.add(x, dtype=downwards)
             machine.add(x, dtype=r.int64)
-            machine.add(x, dtype=r.int(rnd="nearest"))
+            machine.add(x, dtype=r.int(rnd=r.nearest))
             machine.add(x, dtype=r.float64)
             machine.add(x > r.real_lit(0), dtype=r.bool)
             self.assertEqual(machine.apply("1.2"), (2, 1, 1, 1, 1.2, True))
             self.assertEqual(machine.dtypes,
                              (upwards, downwards, r.int64, r.int64, r.float64, r.bool))
-            self.assertEqual(machine.roundings, ("up", "down", "nearest", "nearest", "nearest", None))
+            self.assertEqual(machine.roundings, (r.up, r.down, r.nearest, r.nearest, r.nearest, None))
         self.assertIs(r.int, r.int64)
-        self.assertEqual(upwards.rnd, "up")
-        self.assertEqual(r.int64.rnd, "nearest")
+        self.assertIs(upwards.rnd, r.up)
+        self.assertIs(r.int64.rnd, r.nearest)
         with self.assertRaises(FrozenInstanceError):
-            upwards.rnd = "down"
+            upwards.rnd = r.down
         for dtype in (r.float64, r.int64):
-            for rnd in ("bad", None, 1):
-                with self.assertRaises(ValueError):
+            for rnd in ("nearest", "bad", None, 1):
+                with self.assertRaises(TypeError):
                     dtype(rnd=rnd)
 
     def test_float64_rounding_modes_reach_python_result(self):
-        modes = ("nearest", "up", "down", "toward_zero", "away_zero")
+        modes = (r.nearest, r.up, r.down, r.toward_zero, r.away_zero)
         with r.machine() as machine:
             x = machine.real_var("x")
             for mode in modes:
@@ -59,7 +59,7 @@ class MachineTest(unittest.TestCase):
             self.assertEqual(machine.apply(2, 3, True), (5., False))
             self.assertEqual(machine.variables, ("x", "y", "enabled"))
             self.assertEqual(machine.discs, ("float64", "bool"))
-            self.assertEqual(machine.roundings, ("nearest", None))
+            self.assertEqual(machine.roundings, (r.nearest, None))
 
     def test_empty_and_closed_lifecycle(self):
         with patch.object(binding, "_machine_new", wraps=binding._machine_new) as new:
@@ -86,7 +86,7 @@ class MachineTest(unittest.TestCase):
             machine.add(x + r.real_lit(1), dtype=r.float64)
             self.assertEqual(machine.apply(2), 3.)
             old_handle = machine._compiled._handle
-            machine.add(r.sin(x), dtype=r.int64(rnd="up"))
+            machine.add(r.sin(x), dtype=r.int64(rnd=r.up))
             self.assertEqual(new.call_count, 2)
             free.assert_called_once_with(old_handle)
             self.assertEqual(machine.apply(2), (3., 1))
@@ -178,11 +178,11 @@ class MachineTest(unittest.TestCase):
             for dtype in ("float", "float32", "real", "float64", None, float, int, bool):
                 with self.assertRaises(TypeError):
                     machine.add(x, dtype=dtype)
-            for rounding in ("bad", "RNE"):
-                with self.assertRaises(ValueError):
+            for rounding in ("nearest", "bad", "RNE"):
+                with self.assertRaises(TypeError):
                     machine.add(x, dtype=r.float64(rnd=rounding))
             with self.assertRaises(ValueError):
-                machine.add(r.bool_lit(True), dtype=r.bool(rnd="nearest"))
+                machine.add(r.bool_lit(True), dtype=r.bool(rnd=r.nearest))
             for expr in (42, "x", True):
                 with self.assertRaises(TypeError):
                     machine.add(expr, dtype=r.float64)
@@ -211,12 +211,12 @@ class MachineTest(unittest.TestCase):
             self.assertIn("x: real", repr(machine))
             self.assertIn("y: bool", repr(machine))
             machine.add(y.ite(x + r.real_lit("1e400"), r.real_lit(1)),
-                        dtype=r.float64(rnd="nearest"))
-            machine.add(r.sin(x), dtype=r.int64(rnd="up"))
+                        dtype=r.float64(rnd=r.nearest))
+            machine.add(r.sin(x), dtype=r.int64(rnd=r.up))
             self.assertEqual(machine.apply(2, True), (math.inf, 1))
             self.assertEqual(machine.apply(2, False), (1., 1))
             self.assertIn("1e400", repr(machine))
-            self.assertIn("dtype=r.int64(rnd='up')", repr(machine))
+            self.assertIn("dtype=r.int64(rnd=r.up)", repr(machine))
 
 
 class ExpressionTest(unittest.TestCase):
