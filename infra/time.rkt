@@ -58,7 +58,7 @@
   (define files (filter (curryr path-has-extension? #".rival") (directory-list dir #:build? #t)))
   (sort files < #:key index))
 
-(define (time-expr rec timeline sollya-reeval)
+(define (time-expr rec timeline sollya-reeval early-exit?)
   (define exprs (hash-ref rec 'exprs))
   (define vars (hash-ref rec 'vars))
   (define discs (hash-ref rec 'discs))
@@ -67,7 +67,7 @@
   (define start-compile (current-inexact-milliseconds))
   (define rival-machine
     (parameterize ([*rival-max-precision* 32256])
-      (rival-compile exprs vars discs)))
+      (rival-compile exprs vars discs #:early-exit? early-exit?)))
   (define compile-time (- (current-inexact-milliseconds) start-compile))
 
   ; Baseline and Sollya machines
@@ -317,7 +317,7 @@
         (for/list ([(key value) (in-hash (hash-ref timeline 'density))])
           (list key value))))
 
-(define (make-expression-table points test-id timeline-port sollya-reeval)
+(define (make-expression-table points test-id timeline-port sollya-reeval early-exit?)
   (newline)
   (define total-c 0.0)
   (define total-v 0.0)
@@ -349,7 +349,7 @@
         (pretty-print (hash-ref rec 'exprs)))
 
       (define mem-before (current-memory-use 'cumulative))
-      (define-values (data mismatches) (time-expr rec timeline sollya-reeval))
+      (define-values (data mismatches) (time-expr rec timeline sollya-reeval early-exit?))
       (match-define (list c-time v-num v-time i-num i-time u-num u-time rival-baseline-diff)
         (time-exprs data))
       (define mem-after (current-memory-use 'cumulative))
@@ -451,10 +451,14 @@
     (fprintf port "<section id='profile'><h1>Profiling</h1>")
     (fprintf port "<p class='load-text'>Loading profile data...</p></section>")))
 
-(define (run test-id p timeline-port sollya-reeval)
+(define (run test-id p timeline-port sollya-reeval early-exit?)
   (define-values (expression-table expression-footer)
     (if (and p (or (not test-id) (string->number test-id)))
-        (make-expression-table p test-id timeline-port sollya-reeval)
+        (parameterize ([*num-tuned-benchmarks* 0]
+                       [*rival-timeout* 0]
+                       [*baseline-timeout* 0]
+                       [*sollya-timeout* 0])
+          (make-expression-table p test-id timeline-port sollya-reeval early-exit?))
         (values #f #f)))
   (list expression-table expression-footer))
 
@@ -462,10 +466,9 @@
   (when port
     (fprintf port (format "<img src=\"~a\" width=\"~a\" height=\"~a\">" path width height))))
 
-(define (generate-html html-port profile-port expression-table expression-footer dir)
-  (html-write html-port)
-
-  (when expression-table
+(define (generate-html html-port profile-port early-exit-table early-exit-footer
+                       default-table default-footer)
+  (define (write-report-section title plot-dir expression-table expression-footer)
     (define cols
       '("#" ("Total" "s")
             ("Compile" "s")
@@ -478,23 +481,29 @@
             ("Memory" "MiB")
             "Baseline-valid, Rival-exit"
             "Mismatches"))
-    (html-write-table html-port "Expression timing" cols)
-    (for ([row (in-list expression-table)])
-      (html-write-row html-port row))
-    (when expression-footer
-      (html-write-footer html-port expression-footer))
-    (html-end-table html-port))
+    (when expression-table
+      (when html-port
+        (fprintf html-port "<h1>~a</h1>" title))
+      (html-write-table html-port "Expression timing" cols)
+      (for ([row (in-list expression-table)])
+        (html-write-row html-port row))
+      (when expression-footer
+        (html-write-footer html-port expression-footer))
+      (html-end-table html-port)
 
-  (when expression-table
-    (html-add-plot html-port "ratio_plot_iter.png" #:width 400 #:height 250)
-    ; (html-add-plot html-port "ratio_plot_precision.png" #:width 400 #:height 250)
-    (html-add-plot html-port "ratio_plot_precision_base_norm.png" #:width 400 #:height 250)
-    (html-add-plot html-port "point_graph.png" #:width 400 #:height 350)
-    (html-add-plot html-port "cnt_per_iters_plot.png" #:width 400 #:height 300)
-    (html-add-plot html-port "repeats_plot.png" #:width 400 #:height 300)
-    (html-add-plot html-port "density_plot.png" #:width 400 #:height 300)
-    (html-add-plot html-port "histogram_valid.png" #:width 650 #:height 275)
-    (html-add-plot html-port "histogram_all.png" #:width 650 #:height 200))
+      (html-add-plot html-port (format "~a/ratio_plot_iter.png" plot-dir) #:width 400 #:height 250)
+      ; (html-add-plot html-port "ratio_plot_precision.png" #:width 400 #:height 250)
+      (html-add-plot html-port (format "~a/ratio_plot_precision_base_norm.png" plot-dir) #:width 400 #:height 250)
+      (html-add-plot html-port (format "~a/point_graph.png" plot-dir) #:width 400 #:height 350)
+      (html-add-plot html-port (format "~a/cnt_per_iters_plot.png" plot-dir) #:width 400 #:height 300)
+      (html-add-plot html-port (format "~a/repeats_plot.png" plot-dir) #:width 400 #:height 300)
+      (html-add-plot html-port (format "~a/density_plot.png" plot-dir) #:width 400 #:height 300)
+      (html-add-plot html-port (format "~a/histogram_valid.png" plot-dir) #:width 650 #:height 275)
+      (html-add-plot html-port (format "~a/histogram_all.png" plot-dir) #:width 650 #:height 200)))
+
+  (html-write html-port)
+  (write-report-section "Early exit enabled" "early-exit" early-exit-table early-exit-footer)
+  (write-report-section "Early exit disabled" "no-early-exit" default-table default-footer)
 
   (when profile-port
     (html-write-profile html-port)))
@@ -508,7 +517,8 @@
   (require racket/cmdline)
   (define dir #f)
   (define html-port #f)
-  (define timeline-port #f)
+  (define early-exit-timeline-port #f)
+  (define default-timeline-port #f)
   (define profile-port #f)
   (define sollya-reeval #f)
   (define n #f)
@@ -519,8 +529,12 @@
     "Directory to produce html outputs"
     (set! dir fn)
     (when dir
-      (set! timeline-port
-            (open-output-file (format "~a/timeline.json" dir) #:mode 'text #:exists 'replace))
+      (set! early-exit-timeline-port
+            (open-output-file (format "~a/timeline-early-exit.json" dir)
+                              #:mode 'text #:exists 'replace))
+      (set! default-timeline-port
+            (open-output-file (format "~a/timeline-no-early-exit.json" dir)
+                              #:mode 'text #:exists 'replace))
       (set! html-port
             (open-output-file (format "~a/index.html" dir) #:mode 'text #:exists 'replace)))]
    [("--profile")
@@ -530,15 +544,19 @@
    [("--id") ns "Run a single test" (set! n ns)]
    [("--sollya-reeval") "Reevaluate Sollya" (set! sollya-reeval #t)]
    #:args ([points "dump-rival"])
-   (match-define (list ex-t ex-f)
+   (match-define (list (list early-exit-table early-exit-footer)
+                       (list default-table default-footer))
      (if profile-port
          (profile #:order 'total
                   #:delay 0.001
                   #:render (profile-json-renderer profile-port)
-                  (run n points timeline-port sollya-reeval))
-         (run n points timeline-port sollya-reeval)))
+                  (list (run n points early-exit-timeline-port sollya-reeval #t)
+                        (run n points default-timeline-port sollya-reeval #f)))
+         (list (run n points early-exit-timeline-port sollya-reeval #t)
+               (run n points default-timeline-port sollya-reeval #f))))
    (when dir
-     (generate-html html-port profile-port ex-t ex-f dir))))
+     (generate-html html-port profile-port
+                    early-exit-table early-exit-footer default-table default-footer))))
 
 (define (point-bucketing timeline
                          rival-status
