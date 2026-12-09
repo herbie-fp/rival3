@@ -609,8 +609,16 @@ class Machine:
     def real_var(self, name):
         return self._variable(name, "real")
 
+    def real_vars(self, *names):
+        """Declare multiple real variables and return them in declaration order."""
+        return tuple(self.real_var(name) for name in names)
+
     def bool_var(self, name):
         return self._variable(name, "bool")
+
+    def bool_vars(self, *names):
+        """Declare multiple boolean variables and return them in declaration order."""
+        return tuple(self.bool_var(name) for name in names)
 
     def _rebuild(self, variables, outputs):
         replacement = _compile(variables, outputs, self._max_precision, self._profile_capacity)

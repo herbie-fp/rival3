@@ -46,6 +46,9 @@ of input representation and output format. All declared variables need runtime
 values, even if unused. Declaring a variable after outputs exist also rebuilds
 the evaluator to update its input signature.
 
+Use `m.real_vars("x", "y")` or `m.bool_vars("enabled", "visible")` to declare
+several variables at once; each returns a tuple in declaration order.
+
 `add` requires `dtype=r.float64`, `dtype=r.int64`, or `dtype=r.bool`.
 Numeric dtypes default to nearest rounding (ties to even). Configure rounding
 on the dtype: `dtype=r.float64(rnd="up")` or `dtype=r.int64(rnd="down")`.
